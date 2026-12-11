@@ -26,7 +26,11 @@ foreach ($a in $args) {
 $repo = Split-Path -Parent $PSScriptRoot
 Set-Location -LiteralPath $repo
 $DOC = 'docs\DIRECT-REFERENCE.md'
-if (-not (Test-Path -LiteralPath $DOC)) { [Console]::Error.WriteLine('run from the repo root (docs\DIRECT-REFERENCE.md not found)'); exit 3 }
+if (-not (Test-Path -LiteralPath $DOC)) {
+  [Console]::Error.WriteLine('run from the repo root (docs\DIRECT-REFERENCE.md not found)')
+  [Console]::Out.WriteLine('{"ok":false,"step":"faults","code":"usage","money":"none","moneyNote":"Nothing was paid.","error":"docs\\DIRECT-REFERENCE.md not found: run from the repo root; no case has run","next":"Set-Location (git rev-parse --show-toplevel); powershell -NoProfile -ExecutionPolicy Bypass -File direct\\faults.ps1"}')
+  exit 3
+}
 . (Join-Path $PSScriptRoot 'soltx.ps1')
 $psExe = (Get-Process -Id $PID).Path
 $INSTANCE = if ($env:INSTANCE) { $env:INSTANCE } else { 'c1' }

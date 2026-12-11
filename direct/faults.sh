@@ -101,7 +101,15 @@ print("1" * (len(b) - len(b.lstrip(b"\0"))) + s)')
 [ -n "$NO_TA" ] || { echo "could not make a fresh address (openssl/python3)" >&2; exit 1; }
 OWNER_KEY=$HOME/.sentinel-dvpn/keys/owner.json
 
-[ -w "$SOCK" ] || { echo "the daemon socket $SOCK is not writable by you: start the daemon and log in again" >&2; exit 1; }
+# faults needs a running daemon, and the daemon starts only once a grant exists (a funded owner key, after install).
+if [ ! -w "$SOCK" ]; then
+  SVC_START=$(INSTANCE=$INSTANCE sh -c '. direct/lib.sh; plat_svc_start_cmd' direct/status.sh 2>/dev/null) || SVC_START=""
+  case $SVC_START in sudo\ *) ;; *) echo "could not read this OS's service start command from direct/lib.sh; the next line shows the Linux one" >&2
+    SVC_START="sudo sentinel-dvpnd service start --instance $INSTANCE" ;; esac
+  echo "the daemon socket $SOCK is not writable by you: start the daemon and log in again (run faults after funding)" >&2
+  echo "{\"ok\":false,\"step\":\"faults\",\"code\":\"daemon-unavailable\",\"money\":\"none\",\"moneyNote\":\"Nothing was paid.\",\"error\":\"daemon socket $SOCK not writable; no case has run\",\"next\":\"$SVC_START && sh direct/faults.sh\"}"
+  exit 1
+fi
 
 # ─── shims ───
 mkdir -p "$FX/bin"

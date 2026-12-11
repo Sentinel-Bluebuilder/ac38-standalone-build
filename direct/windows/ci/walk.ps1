@@ -6,7 +6,7 @@
 #   $env:KEYFILE=<owner key file, ACL: runner user + SYSTEM + Administrators only>  $env:TO=<close-all address>
 #   $env:EV=<evidence dir>  $env:BUNDLE_DIR=<unpacked standalone-windows-amd64>  or  $env:BUNDLE_URL=<release dir>
 #   $env:PROTOCOLS='wireguard amneziawg openvpn v2ray xray hysteria2'   (the first one gets the full walk)
-#   $env:ESCROW=<base units per session> (default 10000000 = 10 tDVPN)  $env:FAULTS=1 (default) runs direct\faults.ps1 after the run; CLOSE_WAIT_MAX=9000 s for the 2 h close grace
+#   $env:ESCROW=<base units per session> (default 5000000 = 5 tDVPN; faults gets the same, explicitly)  $env:FAULTS=1 (default) runs direct\faults.ps1 after the run; CLOSE_WAIT_MAX=9000 s for the 2 h close grace
 #
 # Order (the same as direct/macos/ci/walk.sh):
 #   install -> fund-request -> fund-device
@@ -39,13 +39,13 @@ $FAULTS = if ($env:FAULTS) { $env:FAULTS } else { '1' }
 $CLOSE_WAIT_MAX = if ($env:CLOSE_WAIT_MAX) { [int]$env:CLOSE_WAIT_MAX } else { 9000 }
 $TX_GAP = if ($env:TX_GAP) { [int]$env:TX_GAP } else { 7 }
 # one 100 MB block per session is plenty for connect + IP check + disconnect: 10 tDVPN covers nodes up to 100 tDVPN/GB
-$ESCROW = if ($env:ESCROW) { $env:ESCROW } else { '10000000' }
+$ESCROW = if ($env:ESCROW) { $env:ESCROW } else { '5000000' }
 $PS = Join-Path $PSHOME 'powershell.exe'
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 [void](New-Item -ItemType Directory -Force -Path $EV)
 $steps = Join-Path $EV 'steps.jsonl'
 [System.IO.File]::WriteAllText($steps, '', $utf8)
-$script:N = 0; $script:FAILS = 0; $script:LAST = $null; $script:RC = 0
+$script:N = 0; $script:FAILS = 0; $script:LAST = $null; $script:RC = 0; $script:FAULT_DEPOSITS = ''
 function Add-Ev([string]$file, [string]$text) { [System.IO.File]::AppendAllText((Join-Path $EV $file), $text + "`n", $utf8) }
 
 # --- the runner's own link: hosts to keep outside the tunnel, and the reachability check ---
@@ -168,8 +168,24 @@ if ($script:RC -eq 0) {
     $first = $false
   }
 
-  # --- 4. faults (no money moves; two update-grant fees) ---
-  if ($FAULTS -eq '1') { Invoke-WalkStep faults $true faults @() @{ LOG = (Join-Path $EV 'faults.log') } }
+  # --- 4. faults (its shims block every client start and every sendTransaction: no deposit can open; the live
+  # writes are fees). ESCROW is passed explicitly anyway, and the owner's channels are counted before and after:
+  # any channel faults opened is listed in RESULT.md and the close-all below covers every channel of the owner.
+  if ($FAULTS -eq '1') {
+    $own = ''
+    try { $own = [string]((& sentinel-dvpn key show owner 2>$null | Out-String) | ConvertFrom-Json).public_key } catch { Add-Ev 'walk-errors.txt' "key show owner: $($_.Exception.Message)" }
+    function Get-OwnerChannels {   # the owner's channel addresses (a top-level JSON array: foreach unrolls it on 5.1)
+      if (-not $own) { return @() }
+      $t = & sentinel-dvpn channel search --owner $own 2>$null | Out-String
+      try { return @(foreach ($c in ($t | ConvertFrom-Json)) { [string]$c.address }) } catch { Add-Ev 'walk-errors.txt' "channel search: $($_.Exception.Message)"; return @('unread') }
+    }
+    $chBefore = @(Get-OwnerChannels)
+    Invoke-WalkStep faults $true faults @() @{ LOG = (Join-Path $EV 'faults.log'); ESCROW = $ESCROW }
+    $chAfter = @(Get-OwnerChannels)
+    $opened = @($chAfter | Where-Object { $chBefore -notcontains $_ })
+    $script:FAULT_DEPOSITS = "faults deposits: owner channels before $($chBefore.Count), after $($chAfter.Count), opened by faults $($opened.Count)$(if ($opened.Count) { ': ' + ($opened -join ', ') } else { '' }) (ESCROW $ESCROW base units); close-all below closes every channel of the owner"
+    Add-Ev 'faults-deposits.txt' $script:FAULT_DEPOSITS
+  }
 
   # --- 5. close-all: the first run starts the closes and stops with close-wait; wait out the grace ---
   Invoke-WalkStep close-all-1 $true close-all @('--to', $env:TO, '--yes')
@@ -215,6 +231,7 @@ if (Test-Path -LiteralPath $ipsFile) {
     [void]$md.AppendLine("| $($r.protocol) | $($r.beforeIp) | $($r.exitIp) | $($r.ipChanged) | $($r.proxy) |")
   }
 }
+if ($script:FAULT_DEPOSITS) { [void]$md.AppendLine(''); [void]$md.AppendLine($script:FAULT_DEPOSITS) }
 [System.IO.File]::WriteAllText((Join-Path $EV 'RESULT.md'), $md.ToString(), $utf8)
 Write-Host $md.ToString()
 Write-Host "failed steps: $($script:FAILS)"
