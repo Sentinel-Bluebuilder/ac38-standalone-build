@@ -33,7 +33,7 @@
 # Env: MODE=walk|final, TO (final), EV (default ev/linux-walk-<UTC date>), PROTOCOLS (default the 6, the
 #      first gets the full walk), WALK_ESCROW, WALK_ALLOWANCE, WALK_MAX_PRICE, MCP_PROTOCOL (wireguard),
 #      MCP_MAX_PRICE (5: the same cheap node as step 1, so vpn_up reuses that open channel), NODE_BIN (node),
-#      TX_GAP (7), BUNDLE_URL / BUNDLE_DIR (optional reinstall)
+#      TX_GAP (7), BUNDLE_URL / BUNDLE_DIR (optional reinstall), REPO_SHA (the commit, when this is an export)
 #
 # Evidence: $EV/<group>/NN-<name>.{cmd,out,err,rc} with group = setup, <protocol>, faults, mcp or final
 #   (the stdout's last line is the step's JSON), $EV/steps.jsonl (one line per step), $EV/ips.jsonl (per
@@ -68,7 +68,7 @@ touch "$EV/steps.jsonl"
 {
   echo "mode=$MODE"
   echo "started=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  echo "repo_sha=$(git rev-parse HEAD 2>/dev/null || echo 'not a git checkout')"
+  echo "repo_sha=${REPO_SHA:-$(git rev-parse HEAD 2>/dev/null || echo 'not a git checkout: pass REPO_SHA')}"
   echo "os=$(. /etc/os-release 2>/dev/null; echo "${PRETTY_NAME:-unknown}") kernel=$(uname -r) arch=$(uname -m)"
   echo "sentinel-dvpnd sha256=$(sha256sum "$(command -v sentinel-dvpnd)" 2>/dev/null | cut -c1-64)"
   echo "sentinel-dvpn sha256=$(sha256sum "$(command -v sentinel-dvpn)" 2>/dev/null | cut -c1-64)"
@@ -193,7 +193,7 @@ fi
 # a non-zero answer that is the expected one: a preview (2), close-wait in final, not-funded at the read-back
 EXPECTED='(.rc == 2 and (.json.needsConfirm == true)) or (.name == "read-back" and .rc == 4) or (.group == "final" and .code == "close-wait")'
 # dry on an unfunded wallet: not-funded, and no daemon before the first grant, are the expected answers
-[ "$MODE" != dry ] || EXPECTED="$EXPECTED"' or (.name == "fund-request" and .code == "not-funded") or (.name == "status" and .code == "daemon-unavailable")'
+[ "$MODE" != dry ] || EXPECTED="$EXPECTED"' or ((.name == "fund-request" or .name == "vpn_agent_status") and .code == "not-funded") or (.name == "status" and .code == "daemon-unavailable")'
 FAILS=$(jq -s "[.[] | select(.rc != 0) | select(($EXPECTED) | not)] | length" "$EV/steps.jsonl") || {
   echo "could not count the failed steps from $EV/steps.jsonl" >&2; FAILS=unknown; }
 {

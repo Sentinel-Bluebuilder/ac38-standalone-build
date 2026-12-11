@@ -39,7 +39,7 @@ need sentinel-dvpn; need jq; need curl
 PERMISSIONS=788529152            # 0x2f000000: the client permissions the daemon's doctor asks for
 ANY_TARGET=11111111111111111111111111111111
 ROUTES=${XDG_CACHE_HOME:-$HOME/.cache}/sentinel-direct/routes-$INSTANCE
-SELF="${NODE:+NODE=$NODE }sh direct/connect.sh"
+SELF="${CMD_PRE}sh direct/connect.sh"   # the preview's next: this run's settings, then --yes
 case ${MAX_PRICE:-1} in ''|*[!0-9.]*) fail "$E_USAGE" usage "MAX_PRICE must be tDVPN per GB, like 50 (got $MAX_PRICE)" "MAX_PRICE=50 sh direct/connect.sh" none ;; esac
 case ${UNITS} in ''|0|*[!0-9]*) fail "$E_USAGE" usage "UNITS must be a whole number of GB, like 1 (got $UNITS)" "UNITS=1 sh direct/connect.sh" none ;; esac
 

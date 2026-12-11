@@ -64,36 +64,49 @@ Invoke-StaticStep soltx-selfcheck 0 @('-File', 'direct\soltx.ps1', 'selfcheck')
 Invoke-StaticStep install 0 @('-File', 'direct\install.ps1')
 
 # --- 4. the daemon's own view of all 6 protocols (doctor rows, read whatever the exit) ---
+# The doctor prints service_binaries_<p> / service_userspace_<p> only for a program it cannot find, so "no such row"
+# proves nothing unless the same doctor DOES print one when a program is missing: 4b removes the xray folder from
+# the PATH and must see service_binaries_xray (the negative control).
 $doc = Join-Path $EV 'doctor.txt'
-$d = Get-Command sentinel-dvpnd -CommandType Application -ErrorAction SilentlyContinue
-if (-not $d) { $d = Get-Item -LiteralPath (Join-Path $env:ProgramFiles 'Agentic Privacy\bin\sentinel-dvpnd.exe') -ErrorAction SilentlyContinue }
 $six = @('wireguard', 'amneziawg', 'openvpn', 'v2ray', 'xray', 'hysteria2')
-$gaps = @('no doctor')
-try { if ($d) {
-  $svc = (Get-SvcEnv)
-  $sp = @($svc | Where-Object { $_ -like 'PATH=*' } | ForEach-Object { $_.Substring(5) }) | Select-Object -First 1
-  $dPath = if ($d -is [System.IO.FileInfo]) { $d.FullName } else { $d.Source }
-  $old = $env:PATH; $eap = $ErrorActionPreference
+function Invoke-Doctor([string]$label, [string]$path) {   # @{ ok = <printed JSON rows>; gaps = @('<p>: <detail>'); err = '' }
+  $res = @{ ok = $false; gaps = @(); err = '' }
   try {
-    if ($sp) { $env:PATH = $sp }
-    $ErrorActionPreference = 'Continue'   # PS 5.1: a native exe writing to stderr under 2>&1 would otherwise throw
-    $out = & $dPath doctor --instance c1 2>$null | Out-String   # stdout only: the rows (stderr holds "preflight failed: grant")
-  } finally { $env:PATH = $old; $ErrorActionPreference = $eap }
-  [System.IO.File]::WriteAllText($doc, "service PATH: $sp`n$out", $utf8)
-  $i = $out.IndexOf('[')
-  $gaps = @()
-  if ($i -lt 0) { $gaps = @('doctor printed no rows') } else {
+    $d = Get-Command sentinel-dvpnd -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    $dPath = if ($d) { $d.Source } else { Join-Path $env:ProgramFiles 'Agentic Privacy\bin\sentinel-dvpnd.exe' }
+    if (-not (Test-Path -LiteralPath $dPath)) { $res.err = 'sentinel-dvpnd not installed'; return $res }
+    $old = $env:PATH; $eap = $ErrorActionPreference
     try {
-      $rows = @($out.Substring($i) | ConvertFrom-Json)
-      foreach ($r in $rows) { if ("$($r.name)" -match '^service_(binaries|userspace)_(.+)$' -and $six -contains $Matches[2]) { $gaps += "$($Matches[2]): $($r.detail)" } }
-      $seen = @($rows | ForEach-Object { "$($_.name)" } | Where-Object { $_ -match '^service_' })
-      [System.IO.File]::AppendAllText($doc, "`nservice rows: $($seen -join ', ')`ngaps: $($gaps -join '; ')`n", $utf8)
-    } catch { $gaps = @("doctor rows are not JSON: $($_.Exception.Message)") }
-  }
-} } catch { $gaps = @("doctor check failed: $($_.Exception.Message)") }
+      $env:PATH = $path
+      $ErrorActionPreference = 'Continue'   # PS 5.1: native stderr must not throw
+      $out = & $dPath doctor --instance c1 2>$null | Out-String   # stdout only: the rows (stderr holds "preflight failed: grant")
+    } finally { $env:PATH = $old; $ErrorActionPreference = $eap }
+    [System.IO.File]::AppendAllText($doc, "## $label`nPATH: $path`n$out`n", $utf8)
+    $i = $out.IndexOf('[')
+    if ($i -lt 0) { $res.err = 'doctor printed no rows'; return $res }
+    $docRows = @($out.Substring($i) | ConvertFrom-Json)
+    $res.ok = $true
+    foreach ($r in $docRows) { if ("$($r.name)" -match '^service_(binaries|userspace)_(.+)$') { $res.gaps += "$($Matches[2]): $($r.detail)" } }
+    [System.IO.File]::AppendAllText($doc, "rows: $(@($docRows | ForEach-Object { "$($_.name)" }) -join ', ')`ngaps: $($res.gaps -join '; ')`n`n", $utf8)
+  } catch { $res.err = "doctor check failed: $($_.Exception.Message)" }
+  return $res
+}
+$sp = @(Get-SvcEnv | Where-Object { $_ -like 'PATH=*' } | ForEach-Object { $_.Substring(5) }) | Select-Object -First 1
+if (-not $sp) { $sp = $env:PATH }
+# 4a. the service PATH: rows, and no protocol gap
+$g = Invoke-Doctor 'service PATH' $sp
+$bad4 = if ($g.err) { $g.err } elseif ($g.gaps.Count) { $g.gaps -join '; ' } else { '' }
 $script:N++
-$script:ROWS += "| $($script:N) | doctor-6-protocols | $($gaps.Count) | 0 | $(if ($gaps.Count) { 'FAIL' } else { 'PASS' }) | $(($gaps -join '; ') -replace '\|', '/') |"
-if ($gaps.Count) { $script:FAILS++ }
+$script:ROWS += "| $($script:N) | doctor-6-protocols | $(if ($bad4) { 1 } else { 0 }) | 0 | $(if ($bad4) { 'FAIL' } else { 'PASS' }) | $(if ($bad4) { $bad4 -replace '\|', '/' } else { 'no service_binaries/userspace row for ' + ($six -join ' ') }) |"
+if ($bad4) { $script:FAILS++ }
+# 4b. negative control: the same PATH without the xray folder must give service_binaries_xray
+$noX = (@($sp -split ';' | Where-Object { $_ -and $_ -notmatch '\\xray\\?$' })) -join ';'
+$n = Invoke-Doctor 'negative control: no xray folder' $noX
+$hit = @($n.gaps | Where-Object { $_ -like 'xray:*' })
+$bad4b = if ($n.err) { $n.err } elseif (-not $hit.Count) { 'no service_binaries_xray row without xray on the PATH: the doctor does not check protocol programs here' } else { '' }
+$script:N++
+$script:ROWS += "| $($script:N) | doctor-negative-control | $(if ($bad4b) { 1 } else { 0 }) | 0 | $(if ($bad4b) { 'FAIL' } else { 'PASS' }) | $(if ($bad4b) { $bad4b -replace '\|', '/' } else { ($hit[0] -replace '\|', '/') }) |"
+if ($bad4b) { $script:FAILS++ }
 
 # --- 5. faults.ps1 (no money moves; the live update-grant case skips itself: no grant on this key) ---
 $env:LOG = Join-Path $EV 'faults.log'

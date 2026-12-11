@@ -61,17 +61,48 @@ function Rpc([string]$body) {
   try { return ($o | ConvertFrom-Json) } catch { [Console]::Error.WriteLine("RPC not JSON: $o"); return $null }
 }
 
-# --- a --to that holds tDVPN (the owner of the mint's largest token account), and a fresh wallet with none ---
-$HOLDER = ''
-for ($i = 0; $i -lt 3 -and -not $HOLDER; $i++) {
-  $la = Rpc '{"jsonrpc":"2.0","id":1,"method":"getTokenLargestAccounts","params":["Hen2LVP6KooGaXEvdSyCHWghsEY4gLLn7wix8z6zHFSa"]}'
-  if ($la -and $la.result) {
-    $ai = Rpc "{`"jsonrpc`":`"2.0`",`"id`":1,`"method`":`"getAccountInfo`",`"params`":[`"$($la.result.value[0].address)`",{`"encoding`":`"jsonParsed`"}]}"
-    if ($ai -and $ai.result) { $HOLDER = [string]$ai.result.value.data.parsed.info.owner }
-  }
-  if (-not $HOLDER) { Start-Sleep -Seconds 10 }
+# --- a --to that holds tDVPN, and a fresh wallet with none ---
+# HOLDER=<address>: use it, no lookup. Else two lookups, each with 10/20/40 s backoff and the raw reply logged on failure:
+#   1. getTokenLargestAccounts on the mint, then the owner of the largest account (some public RPCs refuse it);
+#   2. the mint's recent transactions: an on-curve owner with a positive tDVPN balance after the transaction.
+$MINT = 'Hen2LVP6KooGaXEvdSyCHWghsEY4gLLn7wix8z6zHFSa'
+function Show-RpcMiss([string]$what, $reply) {
+  $t = if ($null -eq $reply) { '(no JSON reply)' } else { ($reply | ConvertTo-Json -Compress -Depth 6) }
+  [Console]::Error.WriteLine("holder lookup ($what) on ${RPCU}: $($t.Substring(0, [Math]::Min(300, $t.Length)))")
 }
-if (-not $HOLDER) { [Console]::Error.WriteLine("cannot find a tDVPN holder on $RPCU for the close-all cases"); exit 1 }
+function Find-HolderLargest {
+  $la = Rpc "{`"jsonrpc`":`"2.0`",`"id`":1,`"method`":`"getTokenLargestAccounts`",`"params`":[`"$MINT`"]}"
+  if (-not ($la -and $la.result -and @($la.result.value).Count)) { Show-RpcMiss 'getTokenLargestAccounts' $la; return '' }
+  $ai = Rpc "{`"jsonrpc`":`"2.0`",`"id`":1,`"method`":`"getAccountInfo`",`"params`":[`"$($la.result.value[0].address)`",{`"encoding`":`"jsonParsed`"}]}"
+  if (-not ($ai -and $ai.result -and $ai.result.value)) { Show-RpcMiss 'getAccountInfo' $ai; return '' }
+  return [string]$ai.result.value.data.parsed.info.owner
+}
+function Find-HolderRecent {
+  $sg = Rpc "{`"jsonrpc`":`"2.0`",`"id`":1,`"method`":`"getSignaturesForAddress`",`"params`":[`"$MINT`",{`"limit`":15}]}"
+  if (-not ($sg -and $sg.result)) { Show-RpcMiss 'getSignaturesForAddress' $sg; return '' }
+  foreach ($s in @($sg.result | Where-Object { -not $_.err })) {
+    $tx = Rpc "{`"jsonrpc`":`"2.0`",`"id`":1,`"method`":`"getTransaction`",`"params`":[`"$($s.signature)`",{`"encoding`":`"json`",`"maxSupportedTransactionVersion`":0}]}"
+    if (-not ($tx -and $tx.result)) { Show-RpcMiss 'getTransaction' $tx; continue }
+    foreach ($b in @($tx.result.meta.postTokenBalances)) {
+      if ($b.mint -ne $MINT -or -not $b.owner) { continue }
+      if ([decimal]$b.uiTokenAmount.amount -le 0) { continue }
+      if (Test-OnCurve ([string]$b.owner)) { return [string]$b.owner }
+    }
+    Start-Sleep -Milliseconds 400
+  }
+  return ''
+}
+$HOLDER = if ($env:HOLDER) { $env:HOLDER } else { '' }
+foreach ($wait in 10, 20, 40, 0) {
+  if ($HOLDER) { break }
+  $HOLDER = Find-HolderLargest
+  if (-not $HOLDER) { $HOLDER = Find-HolderRecent }
+  if (-not $HOLDER -and $wait) { [Console]::Error.WriteLine("no tDVPN holder found yet; retrying in $wait s"); Start-Sleep -Seconds $wait }
+}
+if (-not $HOLDER) {
+  [Console]::Error.WriteLine("cannot find a tDVPN holder on $RPCU for the close-all cases (set HOLDER=<a wallet that holds tDVPN>)")
+  [Console]::Out.WriteLine('{"ok":false,"step":"faults","code":"rpc-unavailable","money":"none","moneyNote":"Nothing was paid.","error":"no tDVPN holder found for the close-all cases","next":"Start-Sleep -Seconds 60; powershell -NoProfile -ExecutionPolicy Bypass -File direct\\faults.ps1"}'); exit 6
+}
 $rnd = New-Object byte[] 32; [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($rnd)
 $NO_TA = ConvertTo-Base58 (Get-Ed25519Public $rnd)
 $OWNER = ((Real $REAL_DVPN @('key', 'show', 'owner')) | ConvertFrom-Json).public_key

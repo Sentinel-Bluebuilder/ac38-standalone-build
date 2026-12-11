@@ -632,6 +632,7 @@ function Get-DoctorGaps([string[]]$want) {
   $i = $txt.IndexOf('[')
   if ($i -lt 0) { Write-Note 'doctor printed no rows'; return $res }
   try { $rows = @($txt.Substring($i) | ConvertFrom-Json) } catch { Write-Note "doctor rows are not JSON: $($_.Exception.Message)"; return $res }
+  # the doctor prints service_binaries_<p> / service_userspace_<p> only for a program it cannot find (none = all found)
   $res.rows = $true
   foreach ($row in $rows) {
     if ("$($row.name)" -notmatch '^service_(binaries|userspace)_(.+)$') { continue }
