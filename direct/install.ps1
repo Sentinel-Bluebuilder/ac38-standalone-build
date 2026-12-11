@@ -134,8 +134,10 @@ Invoke-Direct {
     if ((Get-Sha $f) -ne $Matches[1]) { Fail $E_SAFETY checksum-mismatch "SHA-256 mismatch on $rel in the bundle; not installed" $again none }
     $listed[$rel.ToLowerInvariant()] = $true
   }
-  foreach ($f in Get-ChildItem -LiteralPath $root -Recurse -File) {
-    $rel = $f.FullName.Substring($root.Length).TrimStart('\') -replace '\\', '/'
+  # .NET enumeration keeps the root exactly as given: Get-ChildItem expands an 8.3 short TEMP (RUNNER~1) to the long
+  # name, and cutting its FullName by the short root length gives a wrong relative path
+  foreach ($full in [System.IO.Directory]::EnumerateFiles($root, '*', [System.IO.SearchOption]::AllDirectories)) {
+    $rel = $full.Substring($root.Length).TrimStart('\') -replace '\\', '/'
     if ($rel -ne 'SHA256SUMS' -and -not $listed.ContainsKey($rel.ToLowerInvariant())) { Fail $E_SAFETY checksum-mismatch "the bundle holds $rel, which its SHA256SUMS does not list; not installed" $again none }
   }
   foreach ($rel in 'bin/sentinel-dvpnd.exe', 'bin/sentinel-dvpn.exe', 'bin/pipe-bridge.exe', 'v2ray/v2ray.exe', 'xray/xray.exe', 'hysteria2/hysteria2.exe') {

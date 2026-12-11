@@ -44,9 +44,11 @@ jobs:
       run:
         shell: powershell   # Windows PowerShell 5.1
     env:
-      KEYFILE: ${{ runner.temp }}\walk-key\owner.json
       EV: ${{ github.workspace }}\evidence
     steps:
+      - name: paths (the runner context is not allowed in a job-level env)
+        run: |
+          [System.IO.File]::AppendAllText($env:GITHUB_ENV, "KEYFILE=$(Join-Path $env:RUNNER_TEMP 'walk-key\owner.json')`n", (New-Object System.Text.UTF8Encoding($false)))
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -86,7 +88,8 @@ jobs:
         if: always()
         run: |
           $r = Join-Path $env:EV 'RESULT.md'
-          if (Test-Path $r) { Get-Content $r | Add-Content $env:GITHUB_STEP_SUMMARY -Encoding utf8 } else { Add-Content $env:GITHUB_STEP_SUMMARY 'no RESULT.md' }
+          $t = if (Test-Path $r) { [System.IO.File]::ReadAllText($r) } else { "no RESULT.md`n" }
+          [System.IO.File]::AppendAllText($env:GITHUB_STEP_SUMMARY, $t, (New-Object System.Text.UTF8Encoding($false)))
       - name: stop any session and the service (always)
         if: always()
         run: |

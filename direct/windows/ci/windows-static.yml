@@ -55,7 +55,8 @@ jobs:
         if: always()
         run: |
           $r = Join-Path $env:EV 'RESULT.md'
-          if (Test-Path $r) { Get-Content $r | Add-Content $env:GITHUB_STEP_SUMMARY -Encoding utf8 } else { Add-Content $env:GITHUB_STEP_SUMMARY 'no RESULT.md' }
+          $t = if (Test-Path $r) { [System.IO.File]::ReadAllText($r) } else { "no RESULT.md`n" }
+          [System.IO.File]::AppendAllText($env:GITHUB_STEP_SUMMARY, $t, (New-Object System.Text.UTF8Encoding($false)))
       - uses: actions/upload-artifact@v4
         if: always()
         with:

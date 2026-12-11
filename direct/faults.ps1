@@ -36,6 +36,12 @@ $FX = Join-Path $env:TEMP ('fx-' + [guid]::NewGuid().ToString('N').Substring(0, 
 $LOG = if ($env:LOG) { $env:LOG } else { 'faults-' + [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ') + '.log' }   # LOG=<path>: where the log goes (CI evidence)
 $script:PASS = 0; $script:FAILN = 0
 $RPCU = if ($env:RPC_URL) { $env:RPC_URL } else { 'https://api.devnet.solana.com' }
+foreach ($tool in 'sentinel-dvpn', 'sentinel-dvpnd') {
+  if (-not (Get-Command $tool -CommandType Application -ErrorAction SilentlyContinue)) {
+    [Console]::Error.WriteLine("$tool not found on PATH: run install.ps1 first")
+    [Console]::Out.WriteLine('{"ok":false,"step":"faults","code":"tool-missing","money":"none","moneyNote":"Nothing was paid.","error":"' + $tool + ' not found on PATH","next":"powershell -NoProfile -ExecutionPolicy Bypass -File direct\\install.ps1"}'); exit 3
+  }
+}
 $REAL_DVPN = (Get-Command sentinel-dvpn -CommandType Application | Select-Object -First 1).Source
 $REAL_DVPND = (Get-Command sentinel-dvpnd -CommandType Application | Select-Object -First 1).Source
 $REAL_CURL = "$env:SystemRoot\System32\curl.exe"
