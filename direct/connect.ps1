@@ -39,7 +39,7 @@ Invoke-Direct {
   $PERMISSIONS = '788529152'                       # 0x2f000000: the client permissions the daemon's doctor asks for
   $ANY_TARGET = '11111111111111111111111111111111'
   $units = [long]$UNITS
-  $self = if ($env:NODE) { (SetEnv NODE $env:NODE) + '; ' + (D connect) } else { D connect }
+  $self = if ($CARRY_ENV) { "$CARRY_ENV; " + (D connect) } else { D connect }   # the --yes run pays exactly the plan shown
 
   $owner = Get-OwnerAddress
   $device = Get-DeviceAddress

@@ -55,6 +55,8 @@ function Real([string]$exe, [string[]]$a) {   # a real tool, outside the shims: 
   if ($LASTEXITCODE -ne 0) { [Console]::Error.WriteLine("$exe $($a -join ' ') failed: $o"); return '' }
   return $o.Trim()
 }
+# PS 5.1 ConvertFrom-Json emits a JSON array as ONE object: foreach unrolls it into its elements
+function ConvertFrom-JsonList([string]$t) { foreach ($e in ($t | ConvertFrom-Json)) { $e } }
 function Rpc([string]$body) {
   $f = Join-Path $FX 'rpc.json'; [System.IO.File]::WriteAllText($f, $body)
   $o = & $REAL_CURL -s -m 20 $RPCU -H 'content-type: application/json' --data-binary "@$f" | Out-String
@@ -426,7 +428,7 @@ $BOGUS_NODE = ('1' * 31) + '2'
 [void](Fx close-all-no-ta no-token-account $none close-all @('--to', $NO_TA))
 [void](Fx close-all-sysvar usage $none close-all @('--to', 'SysvarC1ock11111111111111111111111111111111'))
 [void](Fx close-all-program usage $none close-all @('--to', 'J52dyXW3a6mkatvrQct3fo6dA9vqUtcsdBt5gGqrTBXs'))
-$pda = [string](@((Real $REAL_DVPN @('channel', 'search', '--owner', $OWNER)) | ConvertFrom-Json) | Select-Object -First 1).address
+$pda = [string](@(ConvertFrom-JsonList (Real $REAL_DVPN @('channel', 'search', '--owner', $OWNER))) | Select-Object -First 1).address
 if ($pda) { [void](Fx close-all-pda usage $none close-all @('--to', $pda)) }
 $pdaOk = if ($pda) { -not (Test-OnCurve $pda) } else { $true }
 Add-Result oncurve $(if ((Test-OnCurve $W30S) -and $pdaOk) { '' } else { ' a fresh key off the curve, or a channel PDA on it' }) "fresh key on the curve; channel PDA $(if ($pda) { $pda } else { '(none)' }) off it"
@@ -516,7 +518,7 @@ Cl cl-unknown-unclear unknown unclear 'something nobody has seen'
 
 # --- live: is update-grant --allowance absolute? (the spending-limit next relies on it) ---
 $env:PATH = $PATH0
-$g = [string](@((Real $REAL_DVPN @('grant', 'search', '--granter', $OWNER, '--grantee', $DEVICE)) | ConvertFrom-Json) | Select-Object -First 1).address
+$g = [string](@(ConvertFrom-JsonList (Real $REAL_DVPN @('grant', 'search', '--granter', $OWNER, '--grantee', $DEVICE))) | Select-Object -First 1).address
 if ($g) {
   $j1 = ((Real $REAL_DVPN @('grant', 'show', $g)) | ConvertFrom-Json).value; $a0 = [long]$j1.allowance
   [void](Real $REAL_DVPN @('grant', 'update-grant', '--grant', $g, '--allowance', "$($a0 + 1)")); Start-Sleep -Seconds 8

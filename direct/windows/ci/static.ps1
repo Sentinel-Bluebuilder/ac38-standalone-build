@@ -69,6 +69,8 @@ Invoke-StaticStep install 0 @('-File', 'direct\install.ps1')
 # the PATH and must see service_binaries_xray (the negative control).
 $doc = Join-Path $EV 'doctor.txt'
 $six = @('wireguard', 'amneziawg', 'openvpn', 'v2ray', 'xray', 'hysteria2')
+# PS 5.1 ConvertFrom-Json emits a JSON array as ONE object: foreach unrolls it into its elements
+function ConvertFrom-JsonList([string]$t) { foreach ($e in ($t | ConvertFrom-Json)) { $e } }
 function Invoke-Doctor([string]$label, [string]$path) {   # @{ ok = <printed JSON rows>; gaps = @('<p>: <detail>'); err = '' }
   $res = @{ ok = $false; gaps = @(); err = '' }
   try {
@@ -84,7 +86,7 @@ function Invoke-Doctor([string]$label, [string]$path) {   # @{ ok = <printed JSO
     [System.IO.File]::AppendAllText($doc, "## $label`nPATH: $path`n$out`n", $utf8)
     $i = $out.IndexOf('[')
     if ($i -lt 0) { $res.err = 'doctor printed no rows'; return $res }
-    $docRows = @($out.Substring($i) | ConvertFrom-Json)
+    $docRows = @(ConvertFrom-JsonList $out.Substring($i))
     $res.ok = $true
     foreach ($r in $docRows) { if ("$($r.name)" -match '^service_(binaries|userspace)_(.+)$') { $res.gaps += "$($Matches[2]): $($r.detail)" } }
     [System.IO.File]::AppendAllText($doc, "rows: $(@($docRows | ForEach-Object { "$($_.name)" }) -join ', ')`ngaps: $($res.gaps -join '; ')`n`n", $utf8)
@@ -101,9 +103,9 @@ $script:ROWS += "| $($script:N) | doctor-6-protocols | $(if ($bad4) { 1 } else {
 if ($bad4) { $script:FAILS++ }
 # 4b. negative control: the same PATH without the xray folder must give service_binaries_xray
 $noX = (@($sp -split ';' | Where-Object { $_ -and $_ -notmatch '\\xray\\?$' })) -join ';'
-$n = Invoke-Doctor 'negative control: no xray folder' $noX
-$hit = @($n.gaps | Where-Object { $_ -like 'xray:*' })
-$bad4b = if ($n.err) { $n.err } elseif (-not $hit.Count) { 'no service_binaries_xray row without xray on the PATH: the doctor does not check protocol programs here' } else { '' }
+$neg = Invoke-Doctor 'negative control: no xray folder' $noX   # not $n: names ignore case, $n is $script:N
+$hit = @($neg.gaps | Where-Object { $_ -like 'xray:*' })
+$bad4b = if ($neg.err) { $neg.err } elseif (-not $hit.Count) { 'no service_binaries_xray row without xray on the PATH: the doctor does not check protocol programs here' } else { '' }
 $script:N++
 $script:ROWS += "| $($script:N) | doctor-negative-control | $(if ($bad4b) { 1 } else { 0 }) | 0 | $(if ($bad4b) { 'FAIL' } else { 'PASS' }) | $(if ($bad4b) { $bad4b -replace '\|', '/' } else { ($hit[0] -replace '\|', '/') }) |"
 if ($bad4b) { $script:FAILS++ }

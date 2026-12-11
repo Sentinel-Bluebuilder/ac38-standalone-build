@@ -66,7 +66,22 @@ $script:SCRIPT_NAME = [System.IO.Path]::GetFileNameWithoutExtension($ScriptFile)
 $script:CMD_BASE = D $SCRIPT_NAME
 $cmdArgs = @($ScriptArgs | ForEach-Object { if ("$_" -match '^[A-Za-z0-9._=/:-]+$') { "$_" } else { Q "$_" } })
 $script:CMD = (@($CMD_BASE) + $cmdArgs) -join ' '
-if ($env:NODE) { $script:CMD = (SetEnv NODE $env:NODE) + '; ' + $CMD }
+# the plan variables a next must carry (a fresh process, a runner step or an MCP call has none of this window's env):
+# each one that is set AND valid, so a usage next that unsets a bad one still works
+$carry = @()
+foreach ($v in 'NODE', 'PROTOCOL', 'MAX_PRICE', 'ESCROW', 'ALLOWANCE', 'UNITS') {
+  $x = [Environment]::GetEnvironmentVariable($v)
+  if (-not $x) { continue }
+  $valid = switch ($v) {
+    'NODE' { $x -match '^[1-9A-HJ-NP-Za-km-z]{32,44}$' }
+    'PROTOCOL' { $PROTOCOLS -contains $x }
+    'MAX_PRICE' { $x -match '^([0-9]+([.][0-9]{1,6})?|[.][0-9]{1,6})$' -and $x -match '[1-9]' }
+    default { $x -match '^[1-9][0-9]{0,18}$' }
+  }
+  if ($valid) { $carry += (SetEnv $v $x) }
+}
+$script:CARRY_ENV = $carry -join '; '
+if ($CARRY_ENV) { $script:CMD = "$CARRY_ENV; $CMD" }
 
 # carry <next>: when you set INSTANCE, a next that runs a direct\ script keeps it
 function Get-Carry([string]$n) {
@@ -209,6 +224,8 @@ function Invoke-TryRaw([string]$exe, [string[]]$argv = @()) {
   return @{ ok = ($r.code -eq 0); out = $r.out; err = $(if ($r.err) { $r.err } else { "exit $($r.code)" }) }
 }
 # Read-Json <text> <what>: the parsed object, or a coded failure (never a silent null)
+# PS 5.1 ConvertFrom-Json emits a JSON array as ONE object: foreach unrolls it into its elements
+function ConvertFrom-JsonList([string]$t) { foreach ($e in ($t | ConvertFrom-Json)) { $e } }
 function Read-Json([string]$t, [string]$what, [string]$money = 'none') {
   try { return ($t | ConvertFrom-Json) }
   catch { Fail $E_OTHER unknown "$what answered something that is not JSON: $(Get-Squash $t 200) ($($_.Exception.Message))" $CMD $money }
@@ -631,7 +648,7 @@ function Get-DoctorGaps([string[]]$want) {
   $txt = "$($r.out)"
   $i = $txt.IndexOf('[')
   if ($i -lt 0) { Write-Note 'doctor printed no rows'; return $res }
-  try { $rows = @($txt.Substring($i) | ConvertFrom-Json) } catch { Write-Note "doctor rows are not JSON: $($_.Exception.Message)"; return $res }
+  try { $rows = @(ConvertFrom-JsonList $txt.Substring($i)) } catch { Write-Note "doctor rows are not JSON: $($_.Exception.Message)"; return $res }
   # the doctor prints service_binaries_<p> / service_userspace_<p> only for a program it cannot find (none = all found)
   $res.rows = $true
   foreach ($row in $rows) {
