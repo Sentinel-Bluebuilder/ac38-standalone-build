@@ -112,6 +112,31 @@ $DEVICE = ((Real $REAL_DVPND @('key', 'show', 'operator', '--instance', $INSTANC
 $OWNER_KEY = Join-Path $env:USERPROFILE '.sentinel-dvpn\keys\owner.json'
 [Console]::Error.WriteLine("close-all cases use --to $HOLDER; fresh address $NO_TA")
 
+# --- what this box can run: cases that need a funded owner or the running daemon skip (counted, never a PASS) ---
+# faults.sh's own rule: run on an installed box with the daemon running and a funded key. A CI runner with a new,
+# empty key has neither, so those cases skip here and run in the funded walk job.
+$MIN_OWNER_LAMPORTS = 10000000L; $MIN_DEVICE_LAMPORTS = 3000000L   # 0.01 SOL for fees + rent; 0.003 SOL: the device pays the channel rent
+function Get-Bal([string]$who) {
+  try { return ((Real $REAL_DVPN @('wallet', 'balance', '--owner', $who)) | ConvertFrom-Json) } catch { [Console]::Error.WriteLine("wallet balance $who not JSON: $($_.Exception.Message)"); return $null }
+}
+$ob = Get-Bal $OWNER; $db = Get-Bal $DEVICE
+$FUNDED = [bool]($ob -and $db -and [long]$ob.lamports -ge $MIN_OWNER_LAMPORTS -and [long]$ob.dvpn_base_units -gt 0 -and [long]$db.lamports -ge $MIN_DEVICE_LAMPORTS)
+$svc = Get-Service -Name "sentinel-dvpnd`$$INSTANCE" -ErrorAction SilentlyContinue
+$DAEMON_UP = [bool]($svc -and $svc.Status -eq 'Running')
+$NEED_WHY = @{
+  funded = "owner $(if ($ob) { "$($ob.lamports) lamports, $($ob.dvpn_base_units) base units" } else { 'balance unread' }); device $(if ($db) { "$($db.lamports) lamports" } else { 'balance unread' }); needs >= $MIN_OWNER_LAMPORTS + tDVPN / >= $MIN_DEVICE_LAMPORTS"
+  daemon = "service sentinel-dvpnd`$$INSTANCE is $(if ($svc) { $svc.Status } else { 'not installed' })"
+}
+$script:SKIPN = 0
+function Test-Need([string]$name, [string]$need) {   # $true: run the case; $false: logged as SKIP with the reason
+  $have = if ($need -eq 'funded') { $FUNDED } else { $DAEMON_UP }
+  if ($have) { return $true }
+  $script:SKIPN++
+  Log ('{0,-22} SKIP: needs {1} ({2})' -f $name, $need, $NEED_WHY[$need])
+  return $false
+}
+[Console]::Error.WriteLine("funded: $FUNDED ($($NEED_WHY.funded)); daemon: $DAEMON_UP ($($NEED_WHY.daemon))")
+
 # --- shims: a .cmd on PATH runs a PowerShell shim, which answers from FX_* or runs the real tool ---
 $shimDvpn = @'
 $all = $args -join ' '
@@ -361,7 +386,7 @@ Add-Result no-key-next $(if ((Read-Field $r.last next) -match 'KEYFILE=.*install
 # a copy of the owner key that Users (S-1-5-32-545) can read: the warning, the preview warning, then insecure-key
 $open = "$FX\owner-open.json"; Copy-Item -LiteralPath $OWNER_KEY -Destination $open
 & icacls.exe $open /grant '*S-1-5-32-545:R' | Out-Null
-[void](OkCase key-acl-open 0 'readable by' @{ OWNER_KEYFILE = $open; MIN_DVPN = '1'; MIN_OWNER_SOL = '1'; MIN_DEVICE_SOL = '1' } fund-request)
+if (Test-Need key-acl-open funded) { [void](OkCase key-acl-open 0 'readable by' @{ OWNER_KEYFILE = $open; MIN_DVPN = '1'; MIN_OWNER_SOL = '1'; MIN_DEVICE_SOL = '1' } fund-request) }
 Pv key-open-warnings { param($j) @($j.warnings).Count -eq 1 -and $j.warnings[0] -match 'icacls' } @{ OWNER_KEYFILE = $open } connect
 [void](Fx insecure-key insecure-key @{ OWNER_KEYFILE = $open } connect @('--yes'))
 [void](Fx insecure-key-fund insecure-key @{ OWNER_KEYFILE = $open } fund-device @('--sol', '0.001', '--yes'))
@@ -374,7 +399,7 @@ Pv key-open-warnings { param($j) @($j.warnings).Count -eq 1 -and $j.warnings[0] 
 [void](Fx device-sol device-sol @{ FX_START_ERR = 'error: Transaction simulation failed: InvalidAccountForFee' } connect @('--yes'))
 
 # --- daemon ---
-[void](Fx daemon-pipe daemon-unavailable @{ FX_MATCH = 'client sessions'; FX_ERR = $EPIPE } disconnect)
+if (Test-Need daemon-pipe daemon) { [void](Fx daemon-pipe daemon-unavailable @{ FX_MATCH = 'client sessions'; FX_ERR = $EPIPE } disconnect) }
 [void](Fx status-pipe daemon-unavailable @{ FX_MATCH = 'client sessions'; FX_ERR = $EPIPE } status)
 & sc.exe stop $SERVICE | Out-Null; try { (Get-Service -Name $SERVICE).WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30)) } catch { Log "daemon stop wait: $($_.Exception.Message)" }
 [void](Fx status-daemon-down daemon-unavailable $none status)
@@ -384,16 +409,16 @@ Pv key-open-warnings { param($j) @($j.warnings).Count -eq 1 -and $j.warnings[0] 
 
 # --- RPC and sends ---
 [void](Fx rpc-429-read rpc-busy @{ FX_MATCH = 'program params'; FX_ERR = $E429 } refund)
-[void](Fx rpc-429-start rpc-busy @{ FX_START_ERR = $E429 } connect @('--yes'))
-[void](Fx escrow-below-min escrow-below-minimum @{ FX_START_ERR = 'error: opening channel: channel escrow below node minimum' } connect @('--yes'))
+if (Test-Need rpc-429-start funded) { [void](Fx rpc-429-start rpc-busy @{ FX_START_ERR = $E429 } connect @('--yes')) }
+if (Test-Need escrow-below-min funded) { [void](Fx escrow-below-min escrow-below-minimum @{ FX_START_ERR = 'error: opening channel: channel escrow below node minimum' } connect @('--yes')) }
 $rt = Join-Path $env:LOCALAPPDATA "sentinel-direct\routes-$INSTANCE"
 Add-Result escrow-min-routes $(if (Test-Path -LiteralPath $rt) { " $rt still lists routes" } else { '' }) 'routes file after the failed start'
 [void](Fx rpc-refused rpc-unavailable @{ FX_MATCH = 'program params'; FX_ERR = $EREFUSED } refund)
 [void](Fx rpc-bogus-url rpc-unavailable @{ RPC_URL = 'http://127.0.0.1:9' } fund-device @('--sol', '0.001'))
-[void](Fx rpc-429-send rpc-busy @{ FX_CURL_SEND = '{"error":{"code":429,"message":"Too Many Requests"}}' } fund-device @('--sol', '0.001', '--yes'))
-[void](Fx send-refused unknown @{ FX_CURL_SEND = '{"error":{"code":-32002,"message":"Transaction simulation failed"}}' } fund-device @('--sol', '0.001', '--yes'))
-[void](Fx tx-mismatch tx-mismatch @{ FX_TAMPER = '1' } fund-device @('--sol', '0.001', '--yes'))
-[void](Fx send-unconfirmed unknown @{ FX_CURL_SEND = '{"result":"FaultsShimSignature1111111111111111111111111"}'; FX_CURL_STATUS = '{"result":{"value":[null]}}' } fund-device @('--sol', '0.001', '--yes'))
+if (Test-Need rpc-429-send funded) { [void](Fx rpc-429-send rpc-busy @{ FX_CURL_SEND = '{"error":{"code":429,"message":"Too Many Requests"}}' } fund-device @('--sol', '0.001', '--yes')) }
+if (Test-Need send-refused funded) { [void](Fx send-refused unknown @{ FX_CURL_SEND = '{"error":{"code":-32002,"message":"Transaction simulation failed"}}' } fund-device @('--sol', '0.001', '--yes')) }
+if (Test-Need tx-mismatch funded) { [void](Fx tx-mismatch tx-mismatch @{ FX_TAMPER = '1' } fund-device @('--sol', '0.001', '--yes')) }
+if (Test-Need send-unconfirmed funded) { [void](Fx send-unconfirmed unknown @{ FX_CURL_SEND = '{"result":"FaultsShimSignature1111111111111111111111111"}'; FX_CURL_STATUS = '{"result":{"value":[null]}}' } fund-device @('--sol', '0.001', '--yes')) }
 # W30 offline: the message soltx.ps1 built passes its own check and fails one amount or recipient off (sol and token)
 $kp = New-Object byte[] 32; [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($kp)
 $W30S = ConvertTo-Base58 (Get-Ed25519Public $kp); $BH = '11111111111111111111111111111111'
@@ -423,7 +448,7 @@ $BOGUS_NODE = ('1' * 31) + '2'
 [void](Fx usage-selftest-flag usage $none selftest @('--bogus'))
 [void](Fx usage-selftest-hold usage @{ HOLD = 'abc' } selftest)
 [void](Fx usage-sol-empty usage $none fund-device @('--sol='))
-[void](OkCase sol-equals-form 2 '' $none fund-device @('--sol=0.001'))
+if (Test-Need sol-equals-form funded) { [void](OkCase sol-equals-form 2 '' $none fund-device @('--sol=0.001')) }
 [void](Fx usage-escrow usage @{ ESCROW = 'abc' } connect)
 [void](Fx usage-escrow-zero usage @{ ESCROW = '0' } connect)
 [void](Fx escrow-too-small escrow-too-small @{ ESCROW = '1'; NODE = $NODE_OK } connect)
@@ -432,7 +457,7 @@ $BOGUS_NODE = ('1' * 31) + '2'
 [void](Fx close-all-no-to usage $none close-all)
 [void](Fx close-all-bad-to usage $none close-all @('--to', 'nope'))
 [void](OkCase close-all-dry 2 '' $none close-all @('--to', $HOLDER))
-[void](Fx close-all-no-ta no-token-account $none close-all @('--to', $NO_TA))
+if (Test-Need close-all-no-ta funded) { [void](Fx close-all-no-ta no-token-account $none close-all @('--to', $NO_TA)) }
 [void](Fx close-all-sysvar usage $none close-all @('--to', 'SysvarC1ock11111111111111111111111111111111'))
 [void](Fx close-all-program usage $none close-all @('--to', 'J52dyXW3a6mkatvrQct3fo6dA9vqUtcsdBt5gGqrTBXs'))
 $pda = [string](@(ConvertFrom-JsonList (Real $REAL_DVPN @('channel', 'search', '--owner', $OWNER))) | Select-Object -First 1).address
@@ -442,23 +467,25 @@ Add-Result oncurve $(if ((Test-OnCurve $W30S) -and $pdaOk) { '' } else { ' a fre
 [void](OkCase market-preview 2 'market: ' $none connect)
 Pv payees-connect { param($j) @($j.payees | Where-Object { $_.role -eq 'deposit' -and $_.payer -eq 'owner' -and $_.baseUnits -gt 0 -and $_.comesBack -eq 'unspent-part' }).Count -and @($j.payees | Where-Object { $_.role -eq 'rent' -and $_.payer -eq 'device' -and $_.lamports -eq 2169160 }).Count -and $j.feeLamports -ge 5000 } $none connect
 Pv grant-cap-default { param($j) $e = @($j.payees | Where-Object { $_.role -eq 'deposit' })[0].baseUnits; $j.what.Contains("open grant cap $($e * 10) + delegate $($e * 10) base units") -and @($j.payees | Where-Object { $_.lamports -eq 1671320 }).Count } @{ FX_MATCH = 'grant search'; FX_OUT = '[]' } connect
-Pv payees-fund-dev { param($j) @($j.payees).Count -eq 1 -and $j.payees[0].role -eq 'transfer' -and $j.payees[0].payer -eq 'owner' -and $j.payees[0].lamports -eq 1000000 -and $j.feeLamports -eq 5000 -and $j.rentLamports -eq 0 } $none fund-device @('--sol', '0.001')
+if (Test-Need payees-fund-dev funded) { Pv payees-fund-dev { param($j) @($j.payees).Count -eq 1 -and $j.payees[0].role -eq 'transfer' -and $j.payees[0].payer -eq 'owner' -and $j.payees[0].lamports -eq 1000000 -and $j.feeLamports -eq 5000 -and $j.rentLamports -eq 0 } $none fund-device @('--sol', '0.001') }
 $CH_OPEN = '2' + ('1' * 42); $CH_DUE = '3' + ('1' * 42)
 $FX_REFUND_CH = "[{`"address`":`"$CH_OPEN`",`"value`":{`"status`":0,`"escrow`":2000,`"redeemed`":0,`"close_started_at`":0}},{`"address`":`"$CH_DUE`",`"value`":{`"status`":1,`"escrow`":1000000,`"redeemed`":12,`"close_started_at`":1}}]"
 Pv payees-refund { param($j) @($j.payees | Where-Object { $_.role -eq 'refund' -and $_.payer -eq 'program' -and $_.baseUnits -eq 999988 }).Count -and @($j.payees | Where-Object { $_.lamports -eq 2169160 }).Count -and $j.feeLamports -ge 15000 -and $j.rentLamports -eq 0 } @{ FX_MATCH = 'channel search'; FX_OUT = $FX_REFUND_CH } refund
-Pv payees-close-all { param($j) @($j.payees | Where-Object { $_.role -eq 'transfer' -and $_.to -eq $HOLDER }).Count -ge 1 -and $j.feeLamports -ge 5000 } $none close-all @('--to', $HOLDER)
+if (Test-Need payees-close-all funded) { Pv payees-close-all { param($j) @($j.payees | Where-Object { $_.role -eq 'transfer' -and $_.to -eq $HOLDER }).Count -ge 1 -and $j.feeLamports -ge 5000 } $none close-all @('--to', $HOLDER) }
 
 # --- sessions and tunnel ---
-[void](OkCase already-connected 0 '' @{ FX_MATCH = 'client sessions'; FX_OUT = "{`"sessions`":[{`"id`":`"fx-1`",`"status`":`"active`",`"node`":`"$NO_TA`",`"channel`":`"$NO_TA`",`"service`":`"wireguard`"}]}" } connect)
-$r = Fx session-active-refd session-active @{ FX_MATCH = 'client sessions'; FX_OUT = '{"sessions":[{"id":"fx-1","status":"active"}]}' } refund
-Add-Result session-active-look $(if ((Read-Field $r.last next) -match 'direct\\status\.ps1$') { '' } else { ' next is not status.ps1' }) (Read-Field $r.last next)
-Sj status-none { param($j) $j.connected -eq $false -and $null -eq $j.next -and $null -eq $j.session -and $null -eq $j.exitIp } @{ FX_MATCH = 'client sessions'; FX_OUT = '{"sessions":[]}' } status
-Sj status-ended { param($j) $j.connected -eq $false -and $null -eq $j.next } @{ FX_MATCH = 'client sessions'; FX_OUT = '{"sessions":[{"id":"fx-0","status":"ended","node":"N0"}]}' } status
-Sj status-connected { param($j) $j.connected -and $j.session -eq 'fx-1' -and $j.node -eq 'FaultsNode1' -and $j.protocol -eq 'wireguard' -and $j.channel -eq 'FaultsChan1' -and $j.exitIp -eq '203.0.113.9' -and $j.next -match 'disconnect\.ps1  # only if this run started' } `
-  @{ FX_MATCH = 'client sessions'; FX_IPIFY = '203.0.113.9'; FX_OUT = '{"sessions":[{"id":"fx-0","status":"ended"},{"id":"fx-1","status":"active","node":"FaultsNode1","service":"wireguard","channel":"FaultsChan1"}]}' } status
-Sj status-ip-page { param($j) $j.connected -and $null -eq $j.exitIp } @{ FX_MATCH = 'client sessions'; FX_IPIFY = '<html>"rate limited"</html>'; FX_OUT = '{"sessions":[{"id":"fx-1","status":"active","node":"N1","service":"v2ray","channel":"C1"}]}' } status
+if (Test-Need already-connected funded) { [void](OkCase already-connected 0 '' @{ FX_MATCH = 'client sessions'; FX_OUT = "{`"sessions`":[{`"id`":`"fx-1`",`"status`":`"active`",`"node`":`"$NO_TA`",`"channel`":`"$NO_TA`",`"service`":`"wireguard`"}]}" } connect) }
+if (Test-Need session-active-refd daemon) {
+  $r = Fx session-active-refd session-active @{ FX_MATCH = 'client sessions'; FX_OUT = '{"sessions":[{"id":"fx-1","status":"active"}]}' } refund
+  Add-Result session-active-look $(if ((Read-Field $r.last next) -match 'direct\\status\.ps1$') { '' } else { ' next is not status.ps1' }) (Read-Field $r.last next)
+} else { $script:SKIPN++; Log 'session-active-look   SKIP: needs daemon (follows session-active-refd)' }
+if (Test-Need status-none daemon) { Sj status-none { param($j) $j.connected -eq $false -and $null -eq $j.next -and $null -eq $j.session -and $null -eq $j.exitIp } @{ FX_MATCH = 'client sessions'; FX_OUT = '{"sessions":[]}' } status }
+if (Test-Need status-ended daemon) { Sj status-ended { param($j) $j.connected -eq $false -and $null -eq $j.next } @{ FX_MATCH = 'client sessions'; FX_OUT = '{"sessions":[{"id":"fx-0","status":"ended","node":"N0"}]}' } status }
+if (Test-Need status-connected daemon) { Sj status-connected { param($j) $j.connected -and $j.session -eq 'fx-1' -and $j.node -eq 'FaultsNode1' -and $j.protocol -eq 'wireguard' -and $j.channel -eq 'FaultsChan1' -and $j.exitIp -eq '203.0.113.9' -and $j.next -match 'disconnect\.ps1  # only if this run started' } `
+  @{ FX_MATCH = 'client sessions'; FX_IPIFY = '203.0.113.9'; FX_OUT = '{"sessions":[{"id":"fx-0","status":"ended"},{"id":"fx-1","status":"active","node":"FaultsNode1","service":"wireguard","channel":"FaultsChan1"}]}' } status }
+if (Test-Need status-ip-page daemon) { Sj status-ip-page { param($j) $j.connected -and $null -eq $j.exitIp } @{ FX_MATCH = 'client sessions'; FX_IPIFY = '<html>"rate limited"</html>'; FX_OUT = '{"sessions":[{"id":"fx-1","status":"active","node":"N1","service":"v2ray","channel":"C1"}]}' } status }
 [void](Fx usage-status-flag usage $none status @('--yes'))
-[void](Fx tunnel-failed tunnel-failed @{ FX_START_OUT = '{"session":{"id":"fx-s","channel":"FaultsShimChannel"}}' } connect @('--yes'))
+if (Test-Need tunnel-failed funded) { [void](Fx tunnel-failed tunnel-failed @{ FX_START_OUT = '{"session":{"id":"fx-s","channel":"FaultsShimChannel"}}' } connect @('--yes')) }
 [void](OkCase tunnel-cleanup 0 '' $none disconnect)
 [void](OkCase ipify-page 0 '' @{ FX_IPIFY = '<html><b>"rate limited"</b></html>' } disconnect)
 [void](Fx usage-disconnect-flag usage $none disconnect @('--bogus'))
@@ -489,7 +516,8 @@ Compress-Archive -Path "$bdl\*" -DestinationPath "$rel\standalone-windows-amd64.
 Copy-Item -LiteralPath $OWNER_KEY -Destination "$FX\k-same.json"
 [System.IO.File]::WriteAllText("$FX\k-bad.json", '[1,2]')
 $ok64 = New-Object byte[] 32; [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($ok64)
-[System.IO.File]::WriteAllText("$FX\k-other.json", '[' + ((@($ok64) + @(Get-Ed25519Public $ok64)) -join ',') + ']')
+[byte[]]$okPub = Get-Ed25519Public $ok64   # a typed variable: @(Get-Ed25519Public ...) would be ONE element holding a byte[]
+[System.IO.File]::WriteAllText("$FX\k-other.json", '[' + ((@($ok64) + @($okPub)) -join ',') + ']')
 [void](Fx keyfile-open key-unsafe @{ KEYFILE = $open } install)
 [void](Fx keyfile-not-a-key usage @{ KEYFILE = "$FX\k-bad.json" } install)
 [void](Fx keyfile-install-none keyfile-missing @{ KEYFILE = "$FX\k-none.json" } install)
@@ -538,7 +566,7 @@ if ($g) {
 
 Log 'not driven (code-read only): a kill mid-connect/mid-refund (Stop-Process runs no finally block; Ctrl+C does and prints interrupted), needs-root (needs a non-admin token), Start-Daemon start/pipe failures (only before a grant exists), a real bundle install (the live proof does it)'
 Remove-Item -LiteralPath $FX -Recurse -Force
-$ok = ($FAILN -eq 0)
+$ok = ($FAILN -eq 0)   # skips are not failures, and are never counted as passes: the summary names them
 $nx = if ($ok) { 'powershell -NoProfile -ExecutionPolicy Bypass -File direct\selftest.ps1' } else { "Select-String -Path $LOG -Pattern 'FAIL'" }
-Log (([ordered]@{ ok = $ok; step = 'faults'; pass = $PASS; fail = $FAILN; log = $LOG; next = $nx }) | ConvertTo-Json -Compress)
+Log (([ordered]@{ ok = $ok; step = 'faults'; pass = $PASS; fail = $FAILN; skip = $SKIPN; log = $LOG; next = $nx }) | ConvertTo-Json -Compress)
 if ($ok) { exit 0 } else { exit 1 }

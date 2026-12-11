@@ -130,6 +130,7 @@ function Get-Squash([string]$t, [int]$max = 600) {
 function Invoke-Direct([scriptblock]$body) {
   $ok = $false
   try {
+    Assert-Start
     & $body
     $ok = $true
   } catch {
@@ -309,6 +310,10 @@ function Assert-Admin {
     "Start-Process powershell -Verb RunAs -ArgumentList $argList" none
 }
 
+# Assert-Start: the start checks (INSTANCE, --help, OS, PROTOCOL). A function, called first inside Invoke-Direct:
+# an exit at the top level of this dot-sourced file leaves only lib.ps1, and the script body would then run
+# (run 48821919292: --help printed its JSON, then the body ran with half of lib defined)
+function Assert-Start {
 # INSTANCE goes into paths, the service name and every next: letters, digits, - and _ only
 if ($INSTANCE -notmatch '^[A-Za-z0-9_-]+$') {
   $script:INSTANCE_SET = $false
@@ -337,6 +342,8 @@ if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT -or $env:FX_OS) 
 if ($PROTOCOLS -notcontains $PROTOCOL) {
   Fail $E_USAGE usage "PROTOCOL must be one of $($PROTOCOLS -join ', ') (got $PROTOCOL)" ((Unset PROTOCOL) + '; ' + $CMD) none
 }
+
+}   # end Assert-Start
 
 # --- confirm gate: anything that signs previews first ---
 $script:YES = ($env:YES -eq '1')
