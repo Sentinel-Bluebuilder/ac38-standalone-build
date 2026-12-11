@@ -506,7 +506,7 @@ check kill-mid-refund    interrupted "$rc" "$(tail -1 "$FX/killr.out")"
   || { FAILN=$((FAILN + 1)); echo "kill-mid-refund-next   money/next not 'refund sh direct/refund.sh --yes': $(tail -1 "$FX/killr.out" | cut -c1-160) | FAIL" | tee -a "$LOG"; }
 ok_case rerun-after-refund-kill 0 '' FX_MATCH='search --owner' FX_OUT='[]' sh direct/refund.sh --yes   # nothing left due: done
 if [ "$OS_NAME" = Darwin ]; then
-  printf '#!/bin/sh\nif [ -n "${FX_UTUN:-}" ]; then printf "Routing tables\\n\\nInternet:\\nDestination Gateway Flags Netif\\n0/1 10.8.0.1 UGScg utun9\\n"; exit 0; fi\nexec /usr/sbin/netstat "$@"\n' > "$FX/bin/netstat"
+  printf '#!/bin/sh\nif [ -n "${FX_UTUN:-}" ]; then printf "Routing tables\\n\\nInternet:\\nDestination Gateway Flags Netif\\n0/1 192.0.2.1 UGScg utun9\\n"; exit 0; fi\nexec /usr/sbin/netstat "$@"\n' > "$FX/bin/netstat"
   chmod +x "$FX/bin/netstat"
   fx  tunnel-closing     tunnel-closing FX_UTUN=1 sh direct/disconnect.sh
 else

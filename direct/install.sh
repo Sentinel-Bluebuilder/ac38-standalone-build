@@ -12,7 +12,7 @@
 #        BUNDLE_URL=<url>  the standalone release: SHA256SUMS + standalone-<os>-<arch>.tar.gz
 #        neither           the direct-v1 release (sentinel-dvpnd + sentinel-dvpn, direct/SHA256SUMS) plus V2Ray,
 #                          Xray and Hysteria2 from their publishers, pinned by version + SHA-256 as the Linux app
-#                          (#32 build/deps.lock.json); BUILD=1 builds the two Sentinel binaries with direct/build.sh
+#                          (the Linux app's build/deps.lock.json); BUILD=1 builds the two Sentinel binaries with direct/build.sh
 #   3. installs the protocol programs: Linux = WireGuard, OpenVPN, nftables (apt), AmneziaWG (ppa:amnezia, else
 #      the pinned source build), V2Ray / Xray / Hysteria2 from the bundle; macOS = the bundle's tools.
 #      SKIP_PROTOCOLS="amneziawg ..." leaves some out
@@ -118,7 +118,7 @@ elif [ -n "$BUNDLE_URL" ]; then
   plat_sha256_check "$B/SHA256SUMS" "$B" \
     || fail "$E_SAFETY" checksum-mismatch "a file in $BA differs from its SHA256SUMS (above); nothing installed" "sleep 60 && sudo sh direct/install.sh" none
 else
-  # direct-v1: the two Sentinel binaries (direct/SHA256SUMS), plus the three protocol programs, pinned like #32
+  # direct-v1: the two Sentinel binaries (direct/SHA256SUMS), plus the three protocol programs, pinned like the Linux app
   mkdir -p "$B/bin"
   if [ "${BUILD:-0}" = 1 ]; then
     [ -n "$CALLER" ] || fail "$E_USAGE" usage "BUILD=1 needs sudo from a normal user" "sudo BUILD=1 sh direct/install.sh"
@@ -140,7 +140,7 @@ else
     for tool in sentinel-dvpnd sentinel-dvpn; do cp "$TMP/$tool-linux-$ARCH" "$B/bin/$tool"; done
   fi
   [ "$OSN" = linux ] || fail "$E_USAGE" usage "macOS needs the standalone bundle (BUNDLE_URL= or BUNDLE_DIR=): the direct-v1 release is Linux only" "grep -n BUNDLE docs/STANDALONE-CONTRACT.md" none
-  # V2Ray / Xray / Hysteria2: #32 build/deps.lock.json (version, url, sha256 per arch). Kept when already in place
+  # V2Ray / Xray / Hysteria2: the Linux app's build/deps.lock.json (version, url, sha256 per arch). Kept when already in place
   # with the same pin (PROTO_ROOT/<name>/.pin), so a rerun downloads nothing
   if [ "$ARCH" = amd64 ]; then
     PINS="hysteria2 exe https://github.com/apernet/hysteria/releases/download/app/v2.13.0/hysteria-linux-amd64 907ba8c9693edb104b20582681fb7dc15639d5b64a9cbb616a7b539190a86691
@@ -165,7 +165,7 @@ xray zip https://github.com/XTLS/Xray-core/releases/download/v26.3.27/Xray-linux
     step "$E_NETWORK" download-failed "sleep 60 && sudo sh direct/install.sh" none curl -fsSL --retry 3 -m 300 -o "$pf" "$pu"
     echo "$ph  $(basename "$pf")" > "$TMP/$pn.sum"
     plat_sha256_check "$TMP/$pn.sum" "$TMP" \
-      || fail "$E_SAFETY" checksum-mismatch "$pu differs from its pinned SHA-256 $ph (#32 deps.lock.json); nothing installed" "sleep 60 && sudo sh direct/install.sh" none
+      || fail "$E_SAFETY" checksum-mismatch "$pu differs from its pinned SHA-256 $ph (the Linux app's pin); nothing installed" "sleep 60 && sudo sh direct/install.sh" none
     case $pk in
       exe) cp "$pf" "$B/$pn/$pn" ;;
       zip) step "$E_OTHER" install-failed "sudo sh direct/install.sh" none python3 -I -m zipfile -e "$pf" "$B/$pn"

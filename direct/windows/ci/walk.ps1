@@ -1,4 +1,4 @@
-# --- direct/windows/ci/walk.ps1: the Windows standalone live proof on a GitHub Actions runner (owner AC-SA-WIN) ---
+# --- direct/windows/ci/walk.ps1: the Windows standalone live proof on a GitHub Actions runner ---
 #
 # Runs ON the runner (windows-2022, x64, administrator), from the repo root, in Windows PowerShell 5.1.
 # Spends devnet money from the WALK_KEY wallet: one step at a time, >= 7 s between signing steps.
@@ -6,7 +6,7 @@
 #   $env:KEYFILE=<owner key file, ACL: runner user + SYSTEM + Administrators only>  $env:TO=<close-all address>
 #   $env:EV=<evidence dir>  $env:BUNDLE_DIR=<unpacked standalone-windows-amd64>  or  $env:BUNDLE_URL=<release dir>
 #   $env:PROTOCOLS='wireguard amneziawg openvpn v2ray xray hysteria2'   (the first one gets the full walk)
-#   $env:ESCROW=<base units per session> (default 10000000 = 10 tDVPN)  $env:FAULTS=1 (default) runs direct\faults.ps1 after the walk; CLOSE_WAIT_MAX=9000 s for the 2 h close grace
+#   $env:ESCROW=<base units per session> (default 10000000 = 10 tDVPN)  $env:FAULTS=1 (default) runs direct\faults.ps1 after the run; CLOSE_WAIT_MAX=9000 s for the 2 h close grace
 #
 # Order (the same as direct/macos/ci/walk.sh):
 #   install -> fund-request -> fund-device
@@ -14,16 +14,22 @@
 #   -> connect + disconnect on each other protocol
 #   -> faults.ps1
 #   -> close-all (starts the closes, stops with close-wait) -> wait out the grace -> close-all until ok -> read back 0.
-# The runner's link to GitHub (risk named by the LEAD): GUARD_IPS = every remote IPv4 the runner processes hold
+# The runner's link to GitHub: GUARD_IPS = every remote IPv4 the runner processes hold
 # open plus the Actions hosts, so connect.ps1 routes them outside the tunnel; kill_switch stays 'off' (install
-# default). egress.txt records GitHub reachability before the walk, inside each session and after each disconnect;
+# default). egress.txt records GitHub reachability before the run, inside each session and after each disconnect;
 # a session that loses GitHub is disconnected at once.
 # Every step: $EV\<NN>-<name>.{cmd,out,err,rc}. .out is the stdout (its last line is the step's JSON).
 #   $EV\steps.jsonl: one line per step {n,name,rc,ok,code,money,json}. $EV\ips.jsonl, routes-*.txt, egress.txt.
 #   $EV\RESULT.md is the table. The key never enters $EV: the scan at the end deletes the evidence and fails the
 #   run if any file holds key bytes.
-$ErrorActionPreference = 'Stop'
-Set-StrictMode -Version 2
+$ErrorActionPreference = 'Continue'   # the run never stops early: close-all must always be reached (native stderr under 2>&1 throws with Stop in 5.1)
+Set-StrictMode -Version 1   # unset variables only: rows from the daemon and the registry may lack a property
+# the service's own Environment (REG_MULTI_SZ), or nothing when the service or the value does not exist yet
+function Get-SvcEnv {
+  $o = Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\sentinel-dvpnd$c1' -ErrorAction SilentlyContinue
+  if ($o -and $o.PSObject.Properties['Environment']) { return @($o.Environment) }
+  return @()
+}
 
 foreach ($v in 'KEYFILE', 'TO') { if (-not [Environment]::GetEnvironmentVariable($v)) { [Console]::Error.WriteLine("$v must be set"); exit 3 } }
 if (-not ($env:BUNDLE_DIR -or $env:BUNDLE_URL)) { [Console]::Error.WriteLine('set BUNDLE_DIR or BUNDLE_URL'); exit 3 }
@@ -68,7 +74,7 @@ function Test-Egress([string]$label) {
 }
 
 # Invoke-WalkStep <name> <signs> <script> [args] [env]: run one direct\ script in a child PowerShell, keep everything,
-# never stop the walk on a failure
+# never stop the run on a failure
 function Invoke-WalkStep([string]$Name, [bool]$Signs, [string]$ScriptName, [string[]]$ScriptArgs = @(), [hashtable]$Vars = @{}) {
   $script:N++
   $f = Join-Path $EV ('{0:d2}-{1}' -f $script:N, $Name)
@@ -130,7 +136,7 @@ $st = New-Object System.Text.StringBuilder
 [void]$st.AppendLine((Get-ChildItem -Recurse "$env:ProgramFiles\Agentic Privacy" -File -ErrorAction SilentlyContinue | Select-Object -First 80 | Format-Table -AutoSize FullName, Length | Out-String))
 [void]$st.AppendLine('## sc qc / qfailure'); [void]$st.AppendLine((sc.exe qc 'sentinel-dvpnd$c1' | Out-String)); [void]$st.AppendLine((sc.exe qfailure 'sentinel-dvpnd$c1' | Out-String))
 [void]$st.AppendLine('## service Environment')
-[void]$st.AppendLine(((Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\sentinel-dvpnd$c1' -Name Environment -ErrorAction SilentlyContinue).Environment | Out-String))
+[void]$st.AppendLine(((Get-SvcEnv) | Out-String))
 [void]$st.AppendLine('## config kill_switch'); [void]$st.AppendLine((Select-String -Path 'C:\ProgramData\sentinel-dvpn\c1\config.toml' -Pattern '^kill_switch' -ErrorAction SilentlyContinue | Out-String))
 $tap = Join-Path $env:ProgramFiles 'OpenVPN\bin\tapctl.exe'
 if (Test-Path -LiteralPath $tap) { [void]$st.AppendLine('## tapctl list'); [void]$st.AppendLine((& $tap list 2>&1 | Out-String)) }
@@ -142,7 +148,7 @@ if ($script:RC -eq 0) {
   Invoke-WalkStep fund-request $false fund-request
   Invoke-WalkStep fund-device $true fund-device @('--sol', '0.03', '--yes')
 
-  # --- 3. the walk: the first protocol in full, then connect + disconnect for the rest ---
+  # --- 3. the proof run: the first protocol in full, then connect + disconnect for the rest ---
   $first = $true
   foreach ($p in $PROTOCOLS) {
     Invoke-WalkStep "connect-$p" $true connect @('--yes') @{ PROTOCOL = $p; ESCROW = $ESCROW }

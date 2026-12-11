@@ -5,8 +5,8 @@
 # "-" in the last column = not pinned yet. build-tools.sh refuses to build an unpinned source unless
 # MODE=record, and in record mode writes what it found to out/tools.lock.recorded. The LEAD copies those
 # values in here and commits; every later run is MODE=verify and fails on any difference.
-# AmneziaWG pins are #33's (resources/scripts/install-deps.sh: the same generation as the nodes).
-# OpenVPN 2.6.23 = the Windows app's pin (#31 build/deps.lock.json; contract: 2.6 line).
+# AmneziaWG pins are the macOS app's (its tools script: the same generation as the nodes).
+# OpenVPN 2.6.23 = the Windows app's pin (the 2.6 line).
 openssl          3.5.4         tar https://github.com/openssl/openssl/releases/download/openssl-3.5.4/openssl-3.5.4.tar.gz 967311f84955316969bdb1d8d4b983718ef42338639c621ec4c34fddef355e99
 lzo              2.10          tar https://www.oberhumer.com/opensource/lzo/download/lzo-2.10.tar.gz c0f892943208266f9b6543b3ae308fab6284c5c90e627931446fb49b4221a072
 lz4              1.10.0        tar https://github.com/lz4/lz4/releases/download/v1.10.0/lz4-1.10.0.tar.gz 537512904744b35e232912055ccf8ec66d768639ff3abe5788d90d792ec5f48b

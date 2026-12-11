@@ -44,7 +44,7 @@ mkdir -p "$EV"; : > "$EV/steps.jsonl"; rm -f "$EV/.closed"
 N=0
 FAILS=0
 
-# step <name> <signs:0|1> <command...>: run one script, keep everything, never stop the walk on a failure
+# step <name> <signs:0|1> <command...>: run one script, keep everything, never stop the proof run on a failure
 step() {
   local name=$1 signs=$2 f rc last ok code money
   shift 2
@@ -91,12 +91,12 @@ if [ "$RC" = 0 ] && [ "$MODE" = walk ]; then
   step fund-request 0 sh direct/fund-request.sh
   step fund-device 1 sh direct/fund-device.sh --sol 0.03 --yes
 
-  # ─── 3. the walk: the first protocol in full, then connect + disconnect for the rest ───
+  # ─── 3. the proof run: the first protocol in full, then connect + disconnect for the rest ───
   FIRST=1
   for p in $PROTOCOLS; do
     step "connect-$p" 1 env PROTOCOL="$p" ESCROW="$WALK_ESCROW" ALLOWANCE="$WALK_ALLOWANCE" MAX_PRICE="$WALK_MAX_PRICE" sh direct/connect.sh --yes
     if [ "$RC" = 0 ]; then
-      printf '%s\n' "$LAST" | jq -c --arg p "$p" '{protocol: $p, beforeIp, exitIp, nodeIp, node, session, channel}' >> "$EV/ips.jsonl" 2>/dev/null \
+      printf '%s\n' "$LAST" | jq -c --arg p "$p" '{protocol: $p, beforeIp, exitIp, proxy, nodeIp, node, session, channel}' >> "$EV/ips.jsonl" 2>/dev/null \
         || echo "{\"protocol\":\"$p\",\"note\":\"no JSON\"}" >> "$EV/ips.jsonl"
       { echo "## $p"; netstat -rn -f inet 2>&1 | head -30; } >> "$EV/routes-connected.txt"
       [ "$FIRST" = 1 ] && step "status-$p" 0 sh direct/status.sh

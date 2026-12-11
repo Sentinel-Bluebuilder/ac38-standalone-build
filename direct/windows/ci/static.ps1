@@ -1,4 +1,4 @@
-# --- direct/windows/ci/static.ps1: the Windows static proof on a GitHub Actions runner (owner AC-SA-WIN) ---
+# --- direct/windows/ci/static.ps1: the Windows static proof on a GitHub Actions runner ---
 #
 # Runs ON the runner (windows-2022, x64, administrator), from the repo root, in Windows PowerShell 5.1.
 # No secret, no money: the owner key install.ps1 makes here is new and empty, and faults.ps1 blocks every send.
@@ -9,7 +9,13 @@
 # the 3 MSIs, the 3 folders, service, doctor) -> the daemon's doctor rows for all 6 protocols -> faults.ps1.
 # Each step: $EV\<NN>-<name>.{out,err,rc}; $EV\RESULT.md is the table. Exit 0 only when every step passed.
 $ErrorActionPreference = 'Stop'
-Set-StrictMode -Version 2
+Set-StrictMode -Version 1   # unset variables only: rows from the daemon and the registry may lack a property
+# the service's own Environment (REG_MULTI_SZ), or nothing when the service or the value does not exist yet
+function Get-SvcEnv {
+  $o = Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\sentinel-dvpnd$c1' -ErrorAction SilentlyContinue
+  if ($o -and $o.PSObject.Properties['Environment']) { return @($o.Environment) }
+  return @()
+}
 if (-not ($env:BUNDLE_DIR -or $env:BUNDLE_URL)) { [Console]::Error.WriteLine('set BUNDLE_DIR or BUNDLE_URL'); exit 3 }
 $EV = if ($env:EV) { $env:EV } else { Join-Path (Get-Location) 'evidence-static' }
 $PS = Join-Path $PSHOME 'powershell.exe'
@@ -63,14 +69,16 @@ $d = Get-Command sentinel-dvpnd -CommandType Application -ErrorAction SilentlyCo
 if (-not $d) { $d = Get-Item -LiteralPath (Join-Path $env:ProgramFiles 'Agentic Privacy\bin\sentinel-dvpnd.exe') -ErrorAction SilentlyContinue }
 $six = @('wireguard', 'amneziawg', 'openvpn', 'v2ray', 'xray', 'hysteria2')
 $gaps = @('no doctor')
-if ($d) {
-  $svc = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\sentinel-dvpnd$c1' -Name Environment -ErrorAction SilentlyContinue).Environment
+try { if ($d) {
+  $svc = (Get-SvcEnv)
   $sp = @($svc | Where-Object { $_ -like 'PATH=*' } | ForEach-Object { $_.Substring(5) }) | Select-Object -First 1
-  $old = $env:PATH
+  $dPath = if ($d -is [System.IO.FileInfo]) { $d.FullName } else { $d.Source }
+  $old = $env:PATH; $eap = $ErrorActionPreference
   try {
     if ($sp) { $env:PATH = $sp }
-    $out = & $d.FullName doctor --instance c1 2>&1 | Out-String
-  } finally { $env:PATH = $old }
+    $ErrorActionPreference = 'Continue'   # PS 5.1: a native exe writing to stderr under 2>&1 would otherwise throw
+    $out = & $dPath doctor --instance c1 2>&1 | Out-String
+  } finally { $env:PATH = $old; $ErrorActionPreference = $eap }
   [System.IO.File]::WriteAllText($doc, "service PATH: $sp`n$out", $utf8)
   $i = $out.IndexOf('[')
   $gaps = @()
@@ -82,7 +90,7 @@ if ($d) {
       [System.IO.File]::AppendAllText($doc, "`nservice rows: $($seen -join ', ')`ngaps: $($gaps -join '; ')`n", $utf8)
     } catch { $gaps = @("doctor rows are not JSON: $($_.Exception.Message)") }
   }
-}
+} } catch { $gaps = @("doctor check failed: $($_.Exception.Message)") }
 $script:N++
 $script:ROWS += "| $($script:N) | doctor-6-protocols | $($gaps.Count) | 0 | $(if ($gaps.Count) { 'FAIL' } else { 'PASS' }) | $(($gaps -join '; ') -replace '\|', '/') |"
 if ($gaps.Count) { $script:FAILS++ }

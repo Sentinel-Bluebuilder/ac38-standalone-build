@@ -36,7 +36,7 @@ fi
 
 # A session is active: name it, and the IP traffic leaves from (null when ipify does not give an address).
 f() { printf '%s' "$S" | jq -r --arg k "$1" '.[$k] // empty'; }
-IP=$(public_ip 10)
+IP=$(public_ip 10 "$(session_proxy "$S")")   # a V2Ray/Xray session: through its SOCKS proxy
 jv() { if [ -n "$1" ] && [ "$1" != unknown ]; then printf '"%s"' "$(jstr "$1")"; else printf null; fi; }
 NX=$(jstr "$(carry "sh direct/disconnect.sh")")
 printf '{"ok":true,"step":"status","connected":true,"session":%s,"node":%s,"protocol":%s,"channel":%s,"exitIp":%s,"next":"%s  # only if this run started the session","onlyIf":"this run started the session; one it did not start belongs to someone else: leave it"}\n' \

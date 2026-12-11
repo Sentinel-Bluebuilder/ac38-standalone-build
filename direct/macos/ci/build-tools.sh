@@ -148,7 +148,7 @@ say "build wireguard-go"
 ( cd "$WORK/src/wireguard-go" && go build -trimpath -ldflags=-buildid= -o "$OUT/tools/wireguard-go" . )
 lic wireguard-go "$WORK/src/wireguard-go/LICENSE"
 
-# ─── AmneziaWG (#33's pins; awg-quick is shipped as upstream wrote it, install fixes it: platform.sh) ───
+# ─── AmneziaWG (the macOS app's pins; awg-quick is shipped as upstream wrote it, install fixes it: platform.sh) ───
 fetch amneziawg-tools
 say "build awg"
 make -C "$WORK/src/amneziawg-tools/src" -j"$JOBS" wg >/dev/null
@@ -198,18 +198,18 @@ fi
 say "openssl ed25519 smoke test (lib.sh sol_send)"
 echo "openssl:      $("$OUT/tools/openssl" version)" | tee -a "$OUT/versions.txt" >&2
 ( umask 077; t=$(mktemp -d "$WORK/ossl.XXXXXX")
-  "$OUT/tools/openssl" genpkey -algorithm ed25519 -out "$t/k.pem" \
-  && "$OUT/tools/openssl" pkey -in "$t/k.pem" -pubout -outform DER | tail -c 32 | od -An -tx1 | tr -d ' \n' | grep -qE '^[0-9a-f]{64}$' \
+  "$OUT/tools/openssl" genpkey -algorithm ed25519 -out "$t/edkey" \
+  && "$OUT/tools/openssl" pkey -in "$t/edkey" -pubout -outform DER | tail -c 32 | od -An -tx1 | tr -d ' \n' | grep -qE '^[0-9a-f]{64}$' \
   && printf 'message' > "$t/m.bin" \
-  && "$OUT/tools/openssl" pkeyutl -sign -inkey "$t/k.pem" -rawin -in "$t/m.bin" -out "$t/s.bin" \
+  && "$OUT/tools/openssl" pkeyutl -sign -inkey "$t/edkey" -rawin -in "$t/m.bin" -out "$t/s.bin" \
   && [ "$(wc -c < "$t/s.bin" | tr -d ' ')" = 64 ] \
-  && "$OUT/tools/openssl" pkeyutl -verify -pubin -inkey <("$OUT/tools/openssl" pkey -in "$t/k.pem" -pubout) -rawin -in "$t/m.bin" -sigfile "$t/s.bin" >&2
+  && "$OUT/tools/openssl" pkeyutl -verify -pubin -inkey <("$OUT/tools/openssl" pkey -in "$t/edkey" -pubout) -rawin -in "$t/m.bin" -sigfile "$t/s.bin" >&2
   rc=$?; rm -rf "$t"; exit $rc ) || { echo "openssl cannot do lib.sh's ed25519 sign" >&2; exit 1; }
 # what macOS itself has, for the record (LibreSSL): does IT do it? (informational, never fails the run)
 { echo "system openssl: $(/usr/bin/openssl version 2>&1)"
   t=$(mktemp -d "$WORK/sys.XXXXXX")
-  if /usr/bin/openssl genpkey -algorithm ed25519 -out "$t/k.pem" 2>"$t/e" && printf m > "$t/m" \
-     && /usr/bin/openssl pkeyutl -sign -inkey "$t/k.pem" -rawin -in "$t/m" -out "$t/s" 2>>"$t/e"; then
+  if /usr/bin/openssl genpkey -algorithm ed25519 -out "$t/edkey" 2>"$t/e" && printf m > "$t/m" \
+     && /usr/bin/openssl pkeyutl -sign -inkey "$t/edkey" -rawin -in "$t/m" -out "$t/s" 2>>"$t/e"; then
     echo "system openssl ed25519 -rawin sign: works"
   else echo "system openssl ed25519 -rawin sign: FAILS ($(tr '\n' ' ' < "$t/e" | cut -c1-200))"; fi
   rm -rf "$t"; } | tee -a "$OUT/versions.txt" >&2

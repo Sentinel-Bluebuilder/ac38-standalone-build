@@ -2,25 +2,25 @@
 # ─── direct/macos/platform.sh: the macOS side of the plat_* hooks (sourced by direct/lib.sh, not run) ───
 #
 # direct/lib.sh defines every plat_* function for Linux, then sources this file when `uname -s` is
-# Darwin, so the same names do the macOS thing. Owner: AC-SA-MAC. The shared scripts (owner AC-SA-LINUX)
+# Darwin, so the same names do the macOS thing. The shared scripts
 # only call plat_* and keep their own run/step/fail wrappers around them.
 #
 # Shell: macOS /bin/sh is bash 3.2 in POSIX mode; Linux /bin/sh is dash. This file stays plain POSIX:
 # no arrays, no [[ ]], no ${x,,}, no `local`, no $( case … ) with a bare `pattern)` (bash 3.2 cannot
 # parse it, see direct/build.sh). Every function variable starts with its function's prefix.
 #
-# The macOS map is #33's (Desktop/devnet-dvpn-mac resources/scripts/_lib.sh + setup-daemon.sh), proven
-# live there. Where it differs from the brief, #33's evidence wins:
+# The macOS map is the macOS app's (devnet-dvpn-mac: its service, setup and tools scripts), proven live
+# there. Where it differs from a first guess, the app's evidence wins:
 #   - Binaries live in /Library/SentinelDirect, NOT /usr/local/lib: the fork daemon runs only programs
 #     whose every ancestor folder is root-owned (sentinel-go-sdk service/trust.go trustedChain).
 #     Homebrew on Intel, and the GitHub Actions runner, own /usr/local, so /usr/local/lib failed on
-#     connect (#33 DIR 11-08). No space in the path either: wg-quick / awg-quick break on a space.
+#     connect in the macOS app. No space in the path either: wg-quick / awg-quick break on a space.
 #   - Our own LaunchDaemon: sentinel-dvpnd ships no launchd installer on darwin.
 #   - The instance home is the daemon's own darwin default, "/Library/Application Support/sentinel-dvpn/
 #     <instance>". It HAS A SPACE: every caller quotes "$SOCK", "$IHOME" and "$CFG".
 #   - Protocol programs come from the pinned bundle (the public macOS release's tools), never Homebrew.
 #   - The daemon itself sets DNS (networksetup) and the kill switch (pf anchor); nothing here touches pf
-#     except removing a stale attach line of ours, the way #33 does (never pfctl -F all / -d / -f pf.conf).
+#     except removing a stale attach line of ours, the way the macOS app does (never pfctl -F all / -d / -f pf.conf).
 
 # ─── names and paths ───
 SD_ROOT=/Library/SentinelDirect          # root:wheel 0755, every parent root-owned (trust chain)
@@ -29,7 +29,7 @@ SD_TOOLS=$SD_ROOT/tools                  # wg, wg-quick, wireguard-go, bash, awg
 SD_LOGDIR=/Library/Logs/SentinelDirect
 SD_DAEMON_ROOT="/Library/Application Support/sentinel-dvpn"
 SD_LINKDIR=/usr/local/bin                # CLI symlinks only (PATH); the daemon never runs anything from here
-# The #33 app uses co.sentinel.sentinel-dvpnd.c0; ours has its own label, so the app's uninstaller and
+# The macOS app uses co.sentinel.sentinel-dvpnd.c0; ours has its own label, so the app's uninstaller and
 # this path never boot out each other's service.
 sd_label() { printf 'co.sentinel.direct.sentinel-dvpnd.%s' "$INSTANCE"; }
 sd_plist() { printf '/Library/LaunchDaemons/%s.plist' "$(sd_label)"; }
@@ -76,7 +76,7 @@ plat_dvpnd_bin() { printf '%s' "$SD_BIN/sentinel-dvpnd"; }
 # exists, "preflight failed: grant"; connect.sh starts it). Root. Returns non-zero on any failure.
 # plat_svc_path: the PATH the service runs with (the daemon's LookPath sees only this). The shared
 # doctor check runs `sentinel-dvpnd doctor` with it, so protocol-missing is the daemon's own view.
-# Only root-owned dirs, never a user-writable Homebrew prefix (#33 cb33 launchd-PATH finding 1).
+# Only root-owned dirs, never a user-writable Homebrew prefix (a launchd PATH finding in the macOS app).
 plat_svc_path() {
   sp_p="$SD_BIN:$SD_TOOLS"   # SD_BIN first: `env PATH=… sentinel-dvpnd doctor` finds the trusted copy
   for sp_d in v2ray xray hysteria2; do [ -d "$SD_ROOT/$sp_d" ] && sp_p="$sp_p:$SD_ROOT/$sp_d"; done
@@ -87,10 +87,10 @@ plat_svc_install() {
   si_path=$(plat_svc_path)
   si_plist=$(sd_plist)
   install -d -m 755 "$SD_LOGDIR" || return 1
-  # a loaded old definition would be kickstarted instead of the new one (#33 AUDIT-FINAL-MACOS M9)
+  # a loaded old definition would be kickstarted instead of the new one (found in the macOS app's audit)
   plat_svc_stop || { echo "the old service $(sd_label) did not stop within 30 s" >&2; return 1; }
   # ThrottleInterval 20: a device without its grant fails preflight on every start; each retry costs
-  # RPC calls, so at most 3 a minute (#33 rc9-d). Umask 077 (63): what the daemon creates is root only.
+  # RPC calls, so at most 3 a minute (as in the macOS app). Umask 077 (63): what the daemon creates is root only.
   cat > "$si_plist.new" <<PL || return 1
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -189,12 +189,18 @@ plat_route_add_cmd() { printf 'sudo route -n add -host %s %s' "$1" "$GW"; }
 plat_route_del() { run sudo route -n delete -host "$1" >&2; }
 plat_route_show_cmd() { printf 'route -n get default'; }
 
-# plat_tunnel_up: 0 = a full-tunnel route is still on a utun interface (wg-quick / awg-quick / tun
-# clients add 0/1 + 128.0/1, some a utun default). Linux checks the dvpn-<instance> link instead.
+# plat_tunnel_up: 0 = a VPN tunnel is still up. Linux checks the dvpn-<instance> link instead. Either sign counts:
+#   - a full-tunnel route on utun (wg-quick / awg-quick add 0/1 + 128.0/1; some clients a utun default);
+#   - a utun interface with an IPv4 address. Hysteria2 is a system tunnel too (sentinel-go-sdk hysteria2: tun
+#     block, Interface() = the new utun), but its route shape is not proven here. macOS's own utun0..3 (iCloud,
+#     Back to My Mac, ...) carry only IPv6 link-local addresses, so they do not count.
+# V2Ray / Xray make no tunnel at all (a local SOCKS proxy), so neither sign appears for them: correct.
 plat_tunnel_up() {
-  netstat -rn -f inet 2>/dev/null | awk '($1 == "0/1" || $1 == "128.0/1" || $1 == "default") && $NF ~ /^utun/ { f = 1 } END { exit !f }'
+  netstat -rn -f inet 2>/dev/null | awk '($1 == "0/1" || $1 == "128.0/1" || $1 == "default") && $NF ~ /^utun/ { f = 1 } END { exit !f }' \
+    && return 0
+  ifconfig 2>/dev/null | awk '/^[a-z]/ { u = ($1 ~ /^utun[0-9]+:$/) } u && $1 == "inet" { f = 1 } END { exit !f }'
 }
-plat_tunnel_name() { printf 'a utun full-tunnel route (netstat -rn -f inet)'; }
+plat_tunnel_name() { printf 'a utun tunnel (a utun route in netstat -rn -f inet, or a utun with an IPv4 address in ifconfig)'; }
 
 # ─── protocol programs and tools ───
 # plat_protocol_bins PROTOCOL: program names for it on macOS (userspace WireGuard needs the -go daemon
@@ -222,7 +228,7 @@ plat_protocol_present() {
   sd_miss=""
   for sd_f in $sd_need; do [ -x "$sd_f" ] || sd_miss="$sd_miss ${sd_f##*/}"; done
   [ -z "$sd_miss" ] || { printf '%s\n' "${sd_miss# }"; return 1; }
-  # #33 matrix 2026-10-22: the upstream darwin awg-quick is half-renamed and never starts a tunnel
+  # proven in the macOS app's protocol matrix: the upstream darwin awg-quick is half-renamed and never starts a tunnel
   [ "$1" != amneziawg ] || sd_awg_quick_ok "$SD_TOOLS/awg-quick" || { echo 'awg-quick (unfixed upstream script)'; return 1; }
 }
 
@@ -236,7 +242,7 @@ plat_pkg_hint() {
 }
 
 # amneziawg-tools' darwin awg-quick (v3.1.20260812) checks /var/run/wireguard and calls `wg`; rename both
-# (#33 install-deps.sh fix_awg_quick, the same regexes)
+# (the macOS app's tools script uses the same regexes)
 sd_fix_awg_quick() {
   sed -E -e 's|/var/run/wireguard/|/var/run/amneziawg/|g' \
     -e 's/(^|[[:space:](])wg (show|showconf|setconf|syncconf|addconf|set)( |$)/\1awg \2\3/g'
@@ -299,7 +305,7 @@ plat_link_cli() {
   return 0
 }
 
-# plat_pf_clean: drop only OUR stale pf attach line and empty our anchor, never anything else (#33
+# plat_pf_clean: drop only OUR stale pf attach line and empty our anchor, never anything else (the macOS app's
 # _lib.sh pf_drop_our_attach). A stale attach makes the next kill-switch connect fail closed. Root.
 plat_pf_clean() {
   pfctl -a "sentinel-dvpn-$INSTANCE" -F all >/dev/null 2>&1 || echo "note: pf anchor sentinel-dvpn-$INSTANCE was empty or absent" >&2

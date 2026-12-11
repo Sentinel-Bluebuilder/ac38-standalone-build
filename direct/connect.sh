@@ -53,8 +53,10 @@ if daemon_running; then
   ACTIVE=$(printf '%s' "$SJ" | jq -r '.id // empty')
 fi
 if [ -n "$ACTIVE" ]; then   # already connected: nothing to do, nothing signed (ok, not a failure)
-  EXIT_IP=$(public_ip 10)
-  summary true connect "sh direct/disconnect.sh" "\"alreadyConnected\":true,\"protocol\":\"$(printf '%s' "$SJ" | jq -r --arg p "$PROTOCOL" '.service // $p')\",\"note\":\"session $ACTIVE was already active; nothing was signed\",\"exitIp\":\"$EXIT_IP\",\"beforeIp\":\"\",\"nodeIp\":\"\",\"node\":\"$(printf '%s' "$SJ" | jq -r '.node // empty')\",\"session\":\"$ACTIVE\",\"channel\":\"$(printf '%s' "$SJ" | jq -r '.channel // empty')\""
+  PROXY=$(session_proxy "$SJ")
+  EXIT_IP=$(public_ip 10 "$PROXY")
+  PJ=""; [ -z "$PROXY" ] || PJ="\"proxy\":\"$PROXY\","
+  summary true connect "sh direct/disconnect.sh" "$PJ\"alreadyConnected\":true,\"protocol\":\"$(printf '%s' "$SJ" | jq -r --arg p "$PROTOCOL" '.service // $p')\",\"note\":\"session $ACTIVE was already active; nothing was signed\",\"exitIp\":\"$EXIT_IP\",\"beforeIp\":\"\",\"nodeIp\":\"\",\"node\":\"$(printf '%s' "$SJ" | jq -r '.node // empty')\",\"session\":\"$ACTIVE\",\"channel\":\"$(printf '%s' "$SJ" | jq -r '.channel // empty')\""
   exit 0
 fi
 
@@ -90,7 +92,7 @@ if [ -z "${NODE:-}" ]; then
   # A node's on-chain protocols mask can list several protocols; client start has no protocol flag, so on such a
   # node the NODE decides which one the session runs. Nodes that list exactly one protocol (one bit set: the one
   # searched for) come first; a multi-protocol node only when none of those is at or under the cap.
-  SINGLE=$(printf '%s' "$NODES" | jq -c '[.[] | select((.value.protocols // 0) as $m | $m > 0 and (pow(2; ($m | log2 | round)) == $m))]')
+  SINGLE=$(single_protocol "$NODES")
   PICK=$(cheapest_under "$SINGLE" "$PRICE_CAP")
   if [ -z "$PICK" ]; then
     PICK=$(cheapest_under "$NODES" "$PRICE_CAP")
@@ -236,9 +238,15 @@ fi
 
 # ─── 5. exit IP ───
 sleep 3
-EXIT_IP=$(public_ip 15)
+# V2Ray / Xray make no system tunnel: the session is a local SOCKS proxy (proxy_endpoint), and only traffic sent
+# through it leaves from the node. The exit IP is then read through that proxy.
+PROXY=$(session_proxy "$(echo "$OUT" | jq -c '.session // {}')")
+case $PROXY:$PROTO_RUN in :v2ray|:xray) PROXY=$(session_proxy "$(try open dclient sessions --instance "$INSTANCE" | jq -c --arg s "$SESSION" '[.sessions[]? | select(.id == $s)][0] // {}')") ;; esac   # only the proxy protocols ask the session list
+[ -z "$PROXY" ] || echo "the session is a SOCKS proxy at $PROXY (no system tunnel): reading the exit IP through it" >&2
+EXIT_IP=$(public_ip 15 "$PROXY")
+PJ=""; [ -z "$PROXY" ] || PJ="\"proxy\":\"$PROXY\","
 if [ "$EXIT_IP" = "$BEFORE_IP" ] || [ "$EXIT_IP" = unknown ]; then
-  fail "$E_OTHER" tunnel-failed "exit IP is $EXIT_IP (before: $BEFORE_IP); traffic is not going through the node" \
+  fail "$E_OTHER" tunnel-failed "exit IP is $EXIT_IP (before: $BEFORE_IP); traffic is not going through the node${PROXY:+ (through the proxy $PROXY)}" \
     "sh direct/disconnect.sh && sh direct/refund.sh" open "A deposit is open in channel $CHANNEL: sh direct/disconnect.sh, then sh direct/refund.sh --yes closes it."
 fi
-summary true connect "sh direct/disconnect.sh" "\"protocol\":\"$PROTO_RUN\",\"exitIp\":\"$EXIT_IP\",\"beforeIp\":\"$BEFORE_IP\",\"nodeIp\":\"$NODE_IP\",\"node\":\"$NODE\",\"session\":\"$SESSION\",\"channel\":\"$CHANNEL\""
+summary true connect "sh direct/disconnect.sh" "\"protocol\":\"$PROTO_RUN\",$PJ\"exitIp\":\"$EXIT_IP\",\"beforeIp\":\"$BEFORE_IP\",\"nodeIp\":\"$NODE_IP\",\"node\":\"$NODE\",\"session\":\"$SESSION\",\"channel\":\"$CHANNEL\""

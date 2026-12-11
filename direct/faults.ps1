@@ -458,7 +458,7 @@ $ok64 = New-Object byte[] 32; [System.Security.Cryptography.RandomNumberGenerato
 Cl cl-spending-limit spending-limit none 'Error Code: AmountExceedsAllowance. Error Number: 6024'
 Cl cl-protocol-missing protocol-missing none 'calling daemon: starting wireguard client: binary not found: wg-quick'
 Cl cl-protocol-unclear protocol-missing unclear 'calling daemon: rpc error: code = Unknown desc = missing on PATH: [hysteria2]'
-Cl cl-broken-pipe rpc-unavailable none 'Post "https://api.devnet.solana.com": write tcp 10.0.0.4:50000->1.2.3.4:443: wsasend: broken pipe: EOF'   # not the daemon pipe
+Cl cl-broken-pipe rpc-unavailable none 'Post "https://api.devnet.solana.com": write tcp 192.0.2.4:50000->198.51.100.4:443: wsasend: broken pipe: EOF'   # not the daemon pipe
 Cl cl-daemon-pipe daemon-unavailable none 'open \\.\pipe\ProtectedPrefix\Administrators\sentinel-dvpn\c1: The system cannot find the file specified.'
 Cl cl-device-permission device-permission none 'Error Code: PermissionNotGranted. Error Number: 6046'
 Cl cl-service-down service-down none 'Error Code: OperationPaused. Error Number: 6001'

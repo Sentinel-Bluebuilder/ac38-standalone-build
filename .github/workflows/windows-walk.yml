@@ -1,6 +1,6 @@
-# direct/windows/ci/windows-walk.yml: the Windows standalone live proof (owner AC-SA-WIN; the LEAD installs it as
-# .github/workflows/windows-walk.yml in the run repo, next to the whole direct/ tree and docs/DIRECT-REFERENCE.md).
-# Spends devnet money from the WALK_KEY_WIN secret (set by the LEAD from the key file; nobody else sees it).
+# direct/windows/ci/windows-walk.yml: the Windows standalone live proof
+# Installed as .github/workflows/windows-walk.yml in the run repo, next to the whole direct/ tree and docs/DIRECT-REFERENCE.md.
+# Spends devnet money from the WALK_KEY_WIN secret (set from the wallet key file; masked in every log).
 # The bundle comes from EITHER a workflow artifact of this repo (bundle_run_id + bundle_artifact) OR a release
 # directory URL (bundle_url). The 2 h channel-close grace is waited out inside the job (timeout 300 min).
 # The runner's link to GitHub is kept outside every tunnel (walk.ps1: GUARD_IPS + egress checks; kill_switch 'off').

@@ -13,15 +13,15 @@
 #      unlisted refuses the install). bin\ (patched sentinel-dvpnd, sentinel-dvpn CLI, pipe-bridge) goes to
 #      %ProgramFiles%\Agentic Privacy\bin (on the machine PATH); v2ray\, xray\, hysteria2\ under it
 #   2. the driver programs from the bundle's deps\, also pinned here by SHA-256 + Authenticode signer (the same as
-#      #31 build/deps.lock.json): WireGuard 1.1.1, AmneziaWG 3.1.0, OpenVPN 2.6.23 (2.6, not 2.7: UPSTREAM-GAPS #21),
+#      Windows app's pins): WireGuard 1.1.1, AmneziaWG 3.1.0, OpenVPN 2.6.23 (2.6, not 2.7: a known upstream gap, 2.7 has no Wintun),
 #      plus the "OpenVPN Wintun" adapter. No internet needed for them (a missing deps\ file falls back to its pinned URL)
 #   3. the owner key: KEYFILE, OWNER=<address>, or the one you have; none: sentinel-dvpn key new owner
 #   4. sentinel-dvpnd init --instance c1 (client role): the DEVICE key, a second key that signs and pays fees for
 #      the daemon. Your owner key never enters the daemon
 #   5. kill_switch = 'off' in the instance config (the default 'on' cuts RDP/SSH on a remote box, and with
-#      WireGuard on Windows it can leave the box offline: UPSTREAM-GAPS #29). KILL_SWITCH=on keeps it on
-#   6. the service sentinel-dvpnd$c1 (sentinel-dvpnd service install), delayed automatic start (UPSTREAM-GAPS #34),
-#      restart on failure, and its own PATH with bin\v2ray, bin\xray, bin\hysteria2 (UPSTREAM-GAPS #18).
+#      WireGuard on Windows it can leave the box offline: a known upstream gap). KILL_SWITCH=on keeps it on
+#   6. the service sentinel-dvpnd$c1 (sentinel-dvpnd service install), delayed automatic start (a known upstream gap: plain automatic start times out at boot),
+#      restart on failure, and its own PATH with bin\v2ray, bin\xray, bin\hysteria2 (a known upstream gap).
 #      Not started here: the daemon refuses to start until the grant exists; connect.ps1 starts it
 #   7. adds you to the sentinel-dvpn group, so a non-admin shell can read the daemon (status.ps1) after a new sign-in
 # Env: BUNDLE_DIR, BUNDLE_URL, SKIP_PROTOCOLS, KEYFILE, OWNER, KILL_SWITCH=on, INSTANCE (default c1), KIT_DIR (default
@@ -33,7 +33,7 @@ $ScriptFile = $PSCommandPath; $ScriptArgs = $args; $STEP = 'install'
 $RELEASE_URL = if ($env:RELEASE_URL) { $env:RELEASE_URL } else { 'https://github.com/Sentinel-Bluebuilder/agentic-privacy-solana-devnet/releases/download/direct-v2' }
 $BUNDLE_NAME = 'standalone-windows-amd64.zip'
 
-# --- pinned protocol programs: x64, copied from devnet-dvpn (#31) build/deps.lock.json; change both together ---
+# --- pinned protocol programs: x64, the same as the Windows app's pins; change both together ---
 $DEPS = @(
   @{ name = 'wireguard'; kind = 'msi'; file = 'wireguard-amd64-1.1.1.msi'; version = '1.1.1'; signer = 'WireGuard LLC'
     url = 'https://download.wireguard.com/windows-client/wireguard-amd64-1.1.1.msi'; sha256 = '7bfed60ad61b785c914b38b61555a975488e1d3ec472dbfb2fcdf498fca75242' },
@@ -55,7 +55,7 @@ Invoke-Direct {
   Read-Args
   Assert-Admin
   Assert-Tool curl
-  # Q0576 (#31): a PowerShell 7 parent leaks its module path into 5.1, and the security cmdlets fail to load
+  # a PowerShell 7 parent leaks its module path into 5.1, and the security cmdlets fail to load
   if ($PSVersionTable.PSEdition -ne 'Core') { $env:PSModulePath = [Environment]::GetEnvironmentVariable('PSModulePath', 'Machine') }
   $again = D install
   $osArch = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment').PROCESSOR_ARCHITECTURE
@@ -181,7 +181,7 @@ Invoke-Direct {
     if ($r.code -notin 0, 3010, 1641) { Fail $E_OTHER install-failed "msiexec $($d.file) exit $($r.code) (log $log)" $again none }
     if ($r.code -ne 0) { Write-Note "$($d.name): installed; Windows asks for a restart (exit $($r.code))" }
   }
-  function Add-MachinePath([string]$dir) {   # raw registry value, so other entries stay unexpanded (#31 install-deps.ps1)
+  function Add-MachinePath([string]$dir) {   # raw registry value, so other entries stay unexpanded (as the Windows app does)
     $reg = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SYSTEM\CurrentControlSet\Control\Session Manager\Environment', $true)
     try {
       $raw = [string]$reg.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
@@ -192,7 +192,7 @@ Invoke-Direct {
     } finally { $reg.Close() }
   }
   $byName = @{}; foreach ($d in $DEPS) { $byName[$d.name] = $d }
-  # WireGuard + AmneziaWG: ADDLOCAL is required (a plain silent install selects nothing and exits 0: #31)
+  # WireGuard + AmneziaWG: ADDLOCAL is required (a plain silent install selects nothing and exits 0)
   foreach ($spec in @(@{ n = 'wireguard'; exe = (Get-ProtocolProgram wireguard); mgr = 'WireGuardManager' }, @{ n = 'amneziawg'; exe = (Get-ProtocolProgram amneziawg); mgr = 'AmneziaWGManager' })) {
     if ($SKIP -contains $spec.n) { Write-Note "$($spec.n): skipped (SKIP_PROTOCOLS)"; continue }
     $d = $byName[$spec.n]
@@ -209,13 +209,13 @@ Invoke-Direct {
     if ($m -and $m.Status -eq 'Running') { Write-Cmd "Stop-Service -Name $($spec.mgr)"; Stop-Service -Name $spec.mgr -Force }   # the GUI's manager is not needed
     Add-MachinePath (Split-Path -Parent $spec.exe)
   }
-  # OpenVPN 2.6 + its Wintun adapter (2.7 removed Wintun: UPSTREAM-GAPS #21)
+  # OpenVPN 2.6 + its Wintun adapter (2.7 removed Wintun: a known upstream gap)
   if ($SKIP -contains 'openvpn') { Write-Note 'openvpn: skipped (SKIP_PROTOCOLS)' } else {
   $ovExe = Get-ProtocolProgram openvpn
   if (Test-Path -LiteralPath $ovExe) {
     $vline = (Invoke-Native $ovExe @('--version')).out -split "`r?`n" | Select-Object -First 1
     if ($vline -match 'OpenVPN 2\.([7-9]|[1-9][0-9])\.') {
-      Fail $E_OTHER install-failed "OpenVPN $($Matches[0]) is installed; 2.7 removed Wintun, which the daemon needs (UPSTREAM-GAPS #21). Uninstall it, then run install.ps1 again" 'appwiz.cpl' none
+      Fail $E_OTHER install-failed "OpenVPN $($Matches[0]) is installed; 2.7 removed Wintun, which the daemon needs (a known upstream gap). Uninstall it, then run install.ps1 again" 'appwiz.cpl' none
     }
     Write-Note "openvpn present: $vline"
   } else {
@@ -234,7 +234,7 @@ Invoke-Direct {
     Write-Cmd "Copy-Item -Path $(Q (Join-Path $root "$n\*")) -Destination $(Q $dest) -Recurse -Force"
     Copy-Item -Path (Join-Path $root "$n\*") -Destination $dest -Recurse -Force
   }
-  # the one protocol program #31 pins as a bare file: Hysteria2 must be exactly that build
+  # the one protocol program the Windows app pins as a bare file: Hysteria2 must be exactly that build
   if ($SKIP -notcontains 'hysteria2') {
   $hy = Get-Sha (Join-Path $KIT_BIN 'hysteria2\hysteria2.exe')
   if ($hy -ne $byName['hysteria2'].sha256) { Fail $E_SAFETY checksum-mismatch "hysteria2.exe SHA-256 $hy, pinned $($byName['hysteria2'].sha256); not installed" $again none }

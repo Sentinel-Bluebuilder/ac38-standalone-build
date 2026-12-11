@@ -18,10 +18,13 @@ need sentinel-dvpn; need jq; need curl
 
 # Market numbers (Rule 4), from the live node list; 50 tDVPN/GB when fewer than 3 nodes or no list:
 #   ask      WANT_DVPN = 2 x p75 price x UNITS (100 tDVPN today: room for 2 market deposits)
-#   minimum  MIN_DVPN  = one deposit at the price connect.sh would pick (the cheapest node at or below p75)
+#   minimum  MIN_DVPN  = one deposit at the price connect.sh would pick (the cheapest single-protocol node at or
+#                        below p75, else the cheapest node at or below p75, as connect.sh does)
 NODES=$(try none sentinel-dvpn node search --service wireguard --live)   # a failed read is rpc-busy / rpc-unavailable (exit 6), never not-funded
 market "$NODES"
-PICK=$(cheapest_under "$NODES" "$P75" 2>/dev/null) || PICK=""
+# the minimum is only a hint: a node list jq cannot read falls back to p75 (logged), never ends the script
+PICK=$(cheapest_under "$(single_protocol "$NODES")" "$P75") || { echo "fund-request: could not pick from the node list; minimum uses p75" >&2; PICK=""; }
+[ -n "$PICK" ] || PICK=$(cheapest_under "$NODES" "$P75") || { echo "fund-request: could not pick from the node list; minimum uses p75" >&2; PICK=""; }
 PICK_PRICE=${PICK#* }; [ -n "$PICK" ] || PICK_PRICE=$P75
 WANT_DVPN=${WANT_DVPN:-$((2 * P75 * UNITS))}
 MIN_DVPN=${MIN_DVPN:-$((PICK_PRICE * UNITS))}

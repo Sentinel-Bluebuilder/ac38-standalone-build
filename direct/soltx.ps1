@@ -18,7 +18,7 @@
 # lib.ps1 dot-sources this file; run directly, it is the CLI above. ASCII only: PowerShell 5.1 reads cp1252.
 
 $script:BI = [System.Numerics.BigInteger]
-$script:B58A = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz'
+$script:B58A = '123456789' + 'ABCDEFGHJKLMNPQRSTUVWXYZ' + 'abcdefghijkmnopqrstuvwxyz'
 
 # --- bytes ---
 function ConvertTo-Hex([byte[]]$b) { return (($b | ForEach-Object { $_.ToString('x2') }) -join '') }

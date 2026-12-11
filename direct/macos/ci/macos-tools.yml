@@ -1,7 +1,6 @@
 # direct/macos/ci/macos-tools.yml: build the macOS bundle's tools/ (darwin-arm64) from pinned source.
-# Source of truth is sentinel-agent-connect-solana direct/macos/ci/ (owner AC-SA-MAC). The LEAD copies this
-# file, build-tools.sh and tools.lock into the repo that runs it (as .github/workflows/macos-tools.yml +
-# direct/macos/ci/). Runner minutes only, no VM. No secrets: it builds public source, signs and pays nothing.
+# Installed as .github/workflows/macos-tools.yml next to direct/macos/ci/{build-tools.sh,tools.lock}.
+# Runner minutes only, no VM. No secrets: it builds public source, signs and pays nothing.
 #
 # First run: mode=record (pins every "-" in tools.lock and uploads tools.lock.recorded). Commit those values
 # in tools.lock; every later run is mode=verify and fails on any source that differs.

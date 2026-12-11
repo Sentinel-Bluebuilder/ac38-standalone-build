@@ -1,4 +1,4 @@
-# direct/macos/ci/macos-walk.yml: the macOS standalone live proof (owner AC-SA-MAC; the LEAD installs it as
+# direct/macos/ci/macos-walk.yml: the macOS standalone live proof. Installed as
 # .github/workflows/macos-walk.yml in the run repo, next to the whole direct/ tree and docs/DIRECT-REFERENCE.md,
 # mirrored at a pinned sha that walk.sh records in run.txt).
 # Two jobs, so the long, billed runner does only the money walk:

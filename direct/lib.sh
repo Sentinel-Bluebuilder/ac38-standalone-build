@@ -61,8 +61,14 @@ carry() {
 
 # public_ip [seconds]: this box's public IPv4 (api.ipify.org), or "unknown". Only a dotted IPv4 is taken: an
 # error or rate-limit page is never an address (connect.sh's tunnel check compares it, and it goes into JSON raw).
+# public_ip [seconds] [socks host:port]: the IPv4 traffic leaves from, or "unknown". With a SOCKS endpoint (a V2Ray /
+# Xray session: no system tunnel, a local proxy only) the address is read through that proxy.
 public_ip() {
-  pi=$(curl -s -4 -m "${1:-10}" https://api.ipify.org 2>/dev/null) || pi=""
+  if [ -n "${2:-}" ]; then
+    pi=$(curl -s -4 -m "${1:-10}" --socks5-hostname "$2" https://api.ipify.org 2>/dev/null) || pi=""
+  else
+    pi=$(curl -s -4 -m "${1:-10}" https://api.ipify.org 2>/dev/null) || pi=""
+  fi
   if printf '%s' "$pi" | grep -Eqx '([0-9]{1,3}[.]){3}[0-9]{1,3}'; then echo "$pi"; else echo unknown; fi
 }
 
@@ -142,7 +148,7 @@ need() {
 }
 
 # ─── platform layer: every OS-specific command lives in a plat_* function ───
-# These are the Linux bodies. On macOS, direct/macos/platform.sh (AC-SA-MAC's file) is sourced after them and
+# These are the Linux bodies. On macOS, direct/macos/platform.sh is sourced after them and
 # redefines what differs. Rules for every plat_* function: a command that changes the box runs through run()
 # (so its raw form is printed as "+ <command>"), nothing else goes to stdout unless the function's job is to
 # print a value, and it returns the command's exit code: the caller turns a failure into the JSON line.
@@ -207,7 +213,7 @@ plat_sha256_check() {
   [ $sc_n -gt 0 ]
 }
 # ─── plat_pkgs <bundle dir>: the protocol programs (Debian / Ubuntu, apt; root) ───
-# As the #32 Linux app (resources/scripts/install-deps.sh, its deps.lock.json): WireGuard, OpenVPN and nftables (the
+# As the Linux app (resources/scripts/install-deps.sh, its deps.lock.json): WireGuard, OpenVPN and nftables (the
 # kill switch) from the distribution; AmneziaWG from ppa:amnezia/ppa on Ubuntu, else the same pinned upstream
 # commits built with DKMS; V2Ray / Xray / Hysteria2 from the bundle into PROTO_ROOT/<name>/. SKIP_PROTOCOLS
 # (space-separated) leaves protocols out. Prints progress on stderr; returns non-zero on the first failure
@@ -217,7 +223,7 @@ plat_awg_ok() {   # awg + awg-quick of amneziawg-tools 1.5+, and the module load
   lsmod 2>/dev/null | grep -q '^amneziawg' && return 0
   [ "$(modinfo -F vermagic amneziawg 2>/dev/null | awk '{print $1}')" = "$(uname -r)" ]
 }
-AWG_TOOLS_SHA=ee0f0a9aa34ff0a0da4b3433b9512781cfe02843   # = #32 install-deps.sh (what ppa:amnezia builds)
+AWG_TOOLS_SHA=ee0f0a9aa34ff0a0da4b3433b9512781cfe02843   # = the Linux app's install-deps.sh (what ppa:amnezia builds)
 AWG_TOOLS_SUM=22438f231d39ea27e4bdc69707ec3103357f3cecc9ad3eecba18a61e5b39c9b9
 AWG_KMOD_SHA=4569c4c67f3a57414969260cafbbd04694fbaae0
 AWG_KMOD_SUM=6d7608935adbcdd4c6e9fed705951e2ee85311ac212a8e8f1274abcf9b06f83e
@@ -230,7 +236,7 @@ plat_awg_source() {
       && echo "$3  $as_t/$4.tgz" | sha256sum -c - >&2 && tar -xzf "$as_t/$4.tgz" -C "$as_t" || { rm -rf "$as_t"; return 1; }
   done
   as_tools=$as_t/amneziawg-tools-$AWG_TOOLS_SHA/src; as_k=$as_t/amneziawg-linux-kernel-module-$AWG_KMOD_SHA/src
-  # #32 gap L2 (distro 7.0 kernels) and EL9 timer rename: the same two compat.h edits as install-deps.sh
+  # the Linux app's fix for distro 7.0 kernels and the EL9 timer rename: the same two compat.h edits as install-deps.sh
   sed -i 's|^#define setup_udp_tunnel_sock(net, sk, sock_cfg) setup_udp_tunnel_sock(net, sk->sk_socket, sock_cfg)$|#ifndef AWG_UDP_TUNNEL_TAKES_SOCK\n&\n#endif|' "$as_k/compat/compat.h"
   printf '%s\n' "ccflags-y += \$(shell grep -qs 'setup_udp_tunnel_sock.struct net .net, struct sock .sk' \$(srctree)/include/net/udp_tunnel.h && echo -DAWG_UDP_TUNNEL_TAKES_SOCK)" >> "$as_k/Kbuild"
   sed -i 's|^#define timer_container_of from_timer$|#ifndef timer_container_of\n&\n#endif|' "$as_k/compat/compat.h"
@@ -662,6 +668,13 @@ market() {
     | "\($p50) \(if $n == 0 then 0 else $k[((($n * 0.75) | ceil) - 1)] end) \($n)"' 2>/dev/null || echo "0 0 0")
   P50=${1:-0}; P75=${2:-0}; NMATCH=${3:-0}
   [ "$NMATCH" -ge 3 ] || P75=$FALLBACK_PRICE
+}
+# session_proxy <session json>: the SOCKS endpoint of a V2Ray/Xray session (the daemon's proxy_endpoint), or empty
+session_proxy() { printf '%s' "$1" | jq -r '.proxy_endpoint // .proxyEndpoint // empty' 2>/dev/null; }
+# single_protocol <node list json>: the nodes whose protocols mask has exactly one bit set. A node listing several
+# protocols picks one itself at session start (client start has no protocol flag), so connect.sh prefers these.
+single_protocol() {
+  printf '%s' "$1" | jq -c '[.[] | select((.value.protocols // 0) as $m | $m > 0 and (pow(2; ($m | log2 | round)) == $m))]'
 }
 # cheapest_under <node list json> <cap>: the cheapest node priced at or below the cap, and its price
 cheapest_under() {

@@ -49,7 +49,8 @@ $script:KIT_BIN = Join-Path $KIT 'bin'
 $script:OWNER_KEY_DEFAULT = Join-Path $env:USERPROFILE '.sentinel-dvpn\keys\owner.json'
 $script:ROUTES = Join-Path $env:LOCALAPPDATA "sentinel-direct\routes-$INSTANCE"
 # the kit's bin folder is on the machine PATH after install, but not yet in a shell opened before it
-if ((Test-Path -LiteralPath $KIT_BIN) -and (($env:PATH -split ';') -notcontains $KIT_BIN)) { $env:PATH = "$env:PATH;$KIT_BIN" }
+# always: install.ps1 creates the folder later in the same run, and its own next steps call the tools from it
+if (($env:PATH -split ';') -notcontains $KIT_BIN) { $env:PATH = "$env:PATH;$KIT_BIN" }
 
 # --- how to run a script again: "next" lines use the same PowerShell this one runs in ---
 $script:PSRUN = if ($PSVersionTable.PSEdition -eq 'Core') { 'pwsh -NoProfile -ExecutionPolicy Bypass -File' } else { 'powershell -NoProfile -ExecutionPolicy Bypass -File' }
