@@ -1,0 +1,470 @@
+# --- direct\faults.ps1: drive every failure of the Windows direct\ scripts once, check it against DIRECT.md ---
+#
+#   powershell -NoProfile -ExecutionPolicy Bypass -File direct\faults.ps1    # repo root, administrator, installed box
+#
+# The Windows twin of direct/faults.sh. Each case makes one fault happen, runs one script, and checks its last
+# JSON line:
+#   - "code" is the one expected, and it is listed in docs/DIRECT-REFERENCE.md's Path B code table
+#   - the exit matches the exit table (6 only when money is none, else 1)
+#   - "money" is one of none/open/unclear/refund, and "moneyNote" is not empty
+#   - "next" is not empty, has no <placeholder>, parses as PowerShell, and every command in it exists
+#   - the whole line matches its JSON Schema (direct/schema/: failure, preview, or <step>.json)
+# Faults come from real conditions where that is safe (no key, a key others can read, not funded, a bogus node,
+# a corrupted bundle, the daemon stopped, a bogus RPC URL) and otherwise from PATH shims (sentinel-dvpn.cmd,
+# sentinel-dvpnd.cmd, curl.cmd in a temp folder put first on PATH) that return the upstream error text seen live.
+# NO MONEY MOVES: the shims block every `sentinel-dvpn client start` and every sendTransaction. The one live
+# write is the grant-cap check: two `grant update-grant` calls (+1 base unit, then back), 2 fees of 5000 lamports.
+# IT CHANGES THE BOX: it stops and restarts the daemon service (an active session ends). Run it on a test box.
+# Prints one line per case, then {"ok":...,"step":"faults","pass":N,"fail":M,"log":...}. Exit 0 all pass, 1 any fail.
+$ErrorActionPreference = 'Stop'
+foreach ($a in $args) {
+  if ("$a" -eq '--help' -or "$a" -eq '-h') {
+    foreach ($l in [System.IO.File]::ReadAllLines($PSCommandPath) | Select-Object -Skip 1) { if ($l -notmatch '^#') { break }; [Console]::Out.WriteLine(($l -replace '^# ?', '')) }
+    [Console]::Out.WriteLine('{"ok":true,"step":"help","next":"powershell -NoProfile -ExecutionPolicy Bypass -File direct\\faults.ps1"}'); exit 0
+  }
+}
+$repo = Split-Path -Parent $PSScriptRoot
+Set-Location -LiteralPath $repo
+$DOC = 'docs\DIRECT-REFERENCE.md'
+if (-not (Test-Path -LiteralPath $DOC)) { [Console]::Error.WriteLine('run from the repo root (docs\DIRECT-REFERENCE.md not found)'); exit 3 }
+. (Join-Path $PSScriptRoot 'soltx.ps1')
+$psExe = (Get-Process -Id $PID).Path
+$INSTANCE = if ($env:INSTANCE) { $env:INSTANCE } else { 'c1' }
+$SERVICE = 'sentinel-dvpnd$' + $INSTANCE
+$FX = Join-Path $env:TEMP ('fx-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+[void](New-Item -ItemType Directory -Force -Path "$FX\bin", "$FX\nohome", "$FX\emptykit")
+$LOG = 'faults-' + [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ') + '.log'
+$script:PASS = 0; $script:FAILN = 0
+$RPCU = if ($env:RPC_URL) { $env:RPC_URL } else { 'https://api.devnet.solana.com' }
+$REAL_DVPN = (Get-Command sentinel-dvpn -CommandType Application | Select-Object -First 1).Source
+$REAL_DVPND = (Get-Command sentinel-dvpnd -CommandType Application | Select-Object -First 1).Source
+$REAL_CURL = "$env:SystemRoot\System32\curl.exe"
+function Log([string]$l) { [Console]::Out.WriteLine($l); [System.IO.File]::AppendAllText((Join-Path $repo $LOG), "$l`r`n", (New-Object System.Text.UTF8Encoding($false))) }
+function Real([string]$exe, [string[]]$a) {   # a real tool, outside the shims: stdout text ('' on failure, logged)
+  $ErrorActionPreference = 'Continue'   # 5.1: native stderr under Stop is a terminating error
+  $o = & $exe @a 2>&1 | Out-String
+  if ($LASTEXITCODE -ne 0) { [Console]::Error.WriteLine("$exe $($a -join ' ') failed: $o"); return '' }
+  return $o.Trim()
+}
+function Rpc([string]$body) {
+  $f = Join-Path $FX 'rpc.json'; [System.IO.File]::WriteAllText($f, $body)
+  $o = & $REAL_CURL -s -m 20 $RPCU -H 'content-type: application/json' --data-binary "@$f" | Out-String
+  try { return ($o | ConvertFrom-Json) } catch { [Console]::Error.WriteLine("RPC not JSON: $o"); return $null }
+}
+
+# --- a --to that holds tDVPN (the owner of the mint's largest token account), and a fresh wallet with none ---
+$HOLDER = ''
+for ($i = 0; $i -lt 3 -and -not $HOLDER; $i++) {
+  $la = Rpc '{"jsonrpc":"2.0","id":1,"method":"getTokenLargestAccounts","params":["Hen2LVP6KooGaXEvdSyCHWghsEY4gLLn7wix8z6zHFSa"]}'
+  if ($la -and $la.result) {
+    $ai = Rpc "{`"jsonrpc`":`"2.0`",`"id`":1,`"method`":`"getAccountInfo`",`"params`":[`"$($la.result.value[0].address)`",{`"encoding`":`"jsonParsed`"}]}"
+    if ($ai -and $ai.result) { $HOLDER = [string]$ai.result.value.data.parsed.info.owner }
+  }
+  if (-not $HOLDER) { Start-Sleep -Seconds 10 }
+}
+if (-not $HOLDER) { [Console]::Error.WriteLine("cannot find a tDVPN holder on $RPCU for the close-all cases"); exit 1 }
+$rnd = New-Object byte[] 32; [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($rnd)
+$NO_TA = ConvertTo-Base58 (Get-Ed25519Public $rnd)
+$OWNER = ((Real $REAL_DVPN @('key', 'show', 'owner')) | ConvertFrom-Json).public_key
+$DEVICE = ((Real $REAL_DVPND @('key', 'show', 'operator', '--instance', $INSTANCE)) | ConvertFrom-Json).public_key
+$OWNER_KEY = Join-Path $env:USERPROFILE '.sentinel-dvpn\keys\owner.json'
+[Console]::Error.WriteLine("close-all cases use --to $HOLDER; fresh address $NO_TA")
+
+# --- shims: a .cmd on PATH runs a PowerShell shim, which answers from FX_* or runs the real tool ---
+$shimDvpn = @'
+$all = $args -join ' '
+if ($all -like '*client start*') {
+  if ($env:FX_START_OUT) { [Console]::Out.WriteLine($env:FX_START_OUT); exit 0 }
+  [Console]::Error.WriteLine($(if ($env:FX_START_ERR) { $env:FX_START_ERR -replace '\\n', "`n" } else { 'error: faults shim: client start blocked' })); exit 1
+}
+if ($env:FX_MATCH -and $all -like "*$($env:FX_MATCH)*") {
+  if ($env:FX_OUT) { [Console]::Out.WriteLine($env:FX_OUT); exit 0 }
+  [Console]::Error.WriteLine(($env:FX_ERR -replace '\\n', "`n")); exit 1
+}
+& $env:FX_REAL @args; exit $LASTEXITCODE
+'@
+$shimCurl = @'
+$all = $args -join ' '; $body = ''
+foreach ($a in $args) { if ("$a".StartsWith('@') -and (Test-Path -LiteralPath "$a".Substring(1))) { $body = [System.IO.File]::ReadAllText("$a".Substring(1)) } }
+if ($body -match 'sendTransaction') { if ($env:FX_CURL_SEND) { [Console]::Out.WriteLine($env:FX_CURL_SEND) } else { [Console]::Out.WriteLine('{"error":{"message":"faults shim: send blocked"}}') }; exit 0 }
+if ($body -match 'getSignatureStatuses' -and $env:FX_CURL_STATUS) { [Console]::Out.WriteLine($env:FX_CURL_STATUS); exit 0 }
+if ($all -match 'ipify' -and $env:FX_IPIFY) { [Console]::Out.WriteLine($env:FX_IPIFY); exit 0 }
+& $env:FX_REAL_CURL @args; exit $LASTEXITCODE
+'@
+[System.IO.File]::WriteAllText("$FX\bin\shim-dvpn.ps1", $shimDvpn)
+[System.IO.File]::WriteAllText("$FX\bin\shim-curl.ps1", $shimCurl)
+foreach ($t in @(@('sentinel-dvpn', 'shim-dvpn.ps1', "set FX_REAL=$REAL_DVPN"), @('sentinel-dvpnd', 'shim-dvpn.ps1', "set FX_REAL=$REAL_DVPND"), @('curl', 'shim-curl.ps1', ''))) {
+  $setLine = if ($t[2]) { "@$($t[2])`r`n" } else { '' }
+  [System.IO.File]::WriteAllText("$FX\bin\$($t[0]).cmd", "@echo off`r`n$setLine`"$psExe`" -NoProfile -ExecutionPolicy Bypass -File `"$FX\bin\$($t[1])`" %*`r`nexit /b %ERRORLEVEL%`r`n")
+}
+$env:FX_REAL_CURL = $REAL_CURL
+$PATH0 = $env:PATH
+$env:PATH = "$FX\bin;$PATH0"
+
+# --- DIRECT-REFERENCE.md lookups ---
+$docLines = [System.IO.File]::ReadAllLines((Join-Path $repo $DOC))
+function Get-DocExit([string]$code, [string]$money) {
+  foreach ($n in 3, 4, 5, 6) {
+    if (@($docLines | Where-Object { $_ -match "^\| $n \|" -and $_.Contains("``$code``") }).Count) { if ($n -eq 6 -and $money -ne 'none') { return 1 }; return $n }
+  }
+  return 1
+}
+function Test-DocCode([string]$code) {
+  $in = $false
+  foreach ($l in $docLines) {
+    if ($l -match '^\| Path B `code` \|') { $in = $true; continue }
+    if ($in -and $l -eq '') { break }
+    if ($in -and $l.Contains("``$code``")) { return $true }
+  }
+  return $false
+}
+# Test-Runnable <next>: one PowerShell line that parses, has no <placeholder>, and names only commands that exist
+function Test-Runnable([string]$n) {
+  if (-not $n -or $n -match '[<>]') { return $false }
+  $tok = $null; $err = $null
+  $ast = [System.Management.Automation.Language.Parser]::ParseInput($n, [ref]$tok, [ref]$err)
+  if ($err.Count) { return $false }
+  foreach ($c in $ast.FindAll({ param($x) $x -is [System.Management.Automation.Language.CommandAst] }, $true)) {
+    $name = $c.GetCommandName()
+    if (-not $name) { return $false }
+    if ($name -in 'powershell', 'pwsh') {
+      $els = @($c.CommandElements | ForEach-Object { $_.Extent.Text })
+      $fi = [Array]::IndexOf($els, '-File')
+      if ($fi -lt 0 -or -not (Test-Path -LiteralPath (Join-Path $repo $els[$fi + 1]))) { return $false }
+      continue
+    }
+    if (-not (Get-Command -Name $name -ErrorAction SilentlyContinue)) { return $false }
+  }
+  return $true
+}
+# --- schema check: the keywords direct/schema uses (validate.py's subset) ---
+function Test-Type($v, [string]$t) {
+  switch ($t) {
+    'integer' { return ($v -is [int] -or $v -is [long]) }
+    'number' { return ($v -is [int] -or $v -is [long] -or $v -is [double] -or $v -is [decimal]) }
+    'string' { return ($v -is [string]) }
+    'boolean' { return ($v -is [bool]) }
+    'array' { return ($v -is [array]) }
+    'object' { return ($v -is [System.Management.Automation.PSCustomObject]) }
+    'null' { return ($null -eq $v) }
+  }
+  return $false
+}
+function Test-Schema($v, $s, [string]$path) {
+  $props = @($s.PSObject.Properties.Name)
+  if ($props -contains 'const' -and -not ("$v" -ceq "$($s.const)" -and ($v -is [bool]) -eq ($s.const -is [bool]))) { return "$path`: $v is not $($s.const)" }
+  if ($props -contains 'enum' -and @($s.enum | Where-Object { "$_" -ceq "$v" }).Count -eq 0) { return "$path`: $v not in enum" }
+  if ($props -contains 'type') { $ts = @($s.type); if (-not @($ts | Where-Object { Test-Type $v $_ }).Count) { return "$path`: $v is not $($ts -join '/')" } }
+  if ($v -is [string]) {
+    if ($props -contains 'minLength' -and $v.Length -lt $s.minLength) { return "$path`: empty" }
+    if ($props -contains 'pattern' -and $v -cnotmatch $s.pattern) { return "$path`: '$v' does not match $($s.pattern)" }
+  }
+  if (($v -is [int] -or $v -is [long]) -and $props -contains 'minimum' -and $v -lt $s.minimum) { return "$path`: $v below $($s.minimum)" }
+  if ($v -is [array] -and $props -contains 'items') { for ($i = 0; $i -lt $v.Count; $i++) { $e = Test-Schema $v[$i] $s.items "$path[$i]"; if ($e) { return $e } } }
+  if ($v -is [System.Management.Automation.PSCustomObject]) {
+    $have = @($v.PSObject.Properties.Name)
+    foreach ($k in @($s.required)) { if ($k -and $have -notcontains $k) { return "$path`: missing $k" } }
+    $sp = if ($props -contains 'properties') { $s.properties } else { $null }
+    foreach ($k in $have) {
+      if ($sp -and @($sp.PSObject.Properties.Name) -contains $k) { $e = Test-Schema $v.$k $sp.$k "$path.$k"; if ($e) { return $e } }
+      elseif ($props -contains 'additionalProperties' -and $s.additionalProperties -eq $false) { return "$path`: unexpected field $k" }
+    }
+  }
+  return $null
+}
+function Test-Line([string]$line) {   # '' when the line matches its schema and its next is runnable, else the first problem
+  try { $j = $line | ConvertFrom-Json } catch { return "not JSON: $line" }
+  if ($j -isnot [System.Management.Automation.PSCustomObject]) { return 'not a JSON object' }
+  $names = @($j.PSObject.Properties.Name)
+  $name = if ($j.step -in 'faults', 'build' -and $names -notcontains 'code') { $j.step } elseif ($j.needsConfirm) { 'preview' } elseif ($j.ok -eq $false) { 'failure' } else { [string]$j.step }
+  $p = Join-Path $repo "direct\schema\$name.json"
+  if ($name -notmatch '^[a-z-]+$' -or -not (Test-Path -LiteralPath $p)) { return "no schema for step $name" }
+  $e = Test-Schema $j ([System.IO.File]::ReadAllText($p) | ConvertFrom-Json) $name
+  if ($e) { return $e }
+  foreach ($f in 'next', 'then') { if ($names -contains $f -and $null -ne $j.$f -and -not (Test-Runnable ($j.$f -replace '\s+#.*$', ''))) { return "$f not runnable: $($j.$f)" } }
+  return ''
+}
+
+# --- runners ---
+# Invoke-Fx <env hashtable> <script> <args>: run one script in a child PowerShell with the shims; @{ rc; last; err }
+function Invoke-Fx([hashtable]$envs, [string]$script, [string[]]$a = @()) {
+  $saved = @{}
+  foreach ($k in $envs.Keys) { $saved[$k] = [Environment]::GetEnvironmentVariable($k); [Environment]::SetEnvironmentVariable($k, [string]$envs[$k]) }
+  try {
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $psExe
+    $psi.Arguments = (@('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "direct\$script.ps1") + $a | ForEach-Object { if ("$_" -match '[\s"]' -or "$_" -eq '') { '"' + ("$_" -replace '"', '\"') + '"' } else { "$_" } }) -join ' '
+    $psi.UseShellExecute = $false; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true; $psi.WorkingDirectory = $repo
+    $p = [System.Diagnostics.Process]::Start($psi)
+    $et = $p.StandardError.ReadToEndAsync(); $out = $p.StandardOutput.ReadToEnd(); $p.WaitForExit()
+    $last = @($out -split "`r?`n" | Where-Object { $_.Trim() }) | Select-Object -Last 1
+    return @{ rc = $p.ExitCode; last = "$last"; err = $et.Result; out = $out }
+  } finally {
+    foreach ($k in $saved.Keys) { [Environment]::SetEnvironmentVariable($k, $saved[$k]) }
+  }
+}
+function Add-Result([string]$name, [string]$why, [string]$detail) {
+  if (-not $why) { $script:PASS++; $v = 'PASS' } else { $script:FAILN++; $v = "FAIL:$why" }
+  Log ('{0,-22} {1} | {2}' -f $name, $detail, $v)
+}
+function Read-Field([string]$line, [string]$f) { try { return [string](($line | ConvertFrom-Json).$f) } catch { return '' } }
+# Test-Case <case> <want code> <rc> <last line>: the checker
+function Test-Case([string]$name, [string]$want, [int]$rc, [string]$line) {
+  $code = Read-Field $line code; $money = Read-Field $line money; $note = Read-Field $line moneyNote; $next = Read-Field $line next
+  $why = ''
+  if ($code -ne $want) { $why += " code=$code(want $want);" }
+  if (-not (Test-DocCode $code)) { $why += ' code not in DIRECT-REFERENCE.md table;' }
+  $dx = Get-DocExit $code $money
+  if ($rc -ne $dx) { $why += " exit=$rc(DIRECT-REFERENCE.md says $dx);" }
+  if ($money -notin 'none', 'open', 'unclear', 'refund') { $why += " money=$money;" }
+  if (-not $note) { $why += ' no moneyNote;' }
+  $sv = Test-Line $line; if ($sv) { $why += " schema: $sv;" }
+  Add-Result $name $why ('code={0,-20} exit={1} money={2,-7} next={3}' -f $code, $rc, $money, $next)
+}
+function Fx([string]$name, [string]$want, [hashtable]$envs, [string]$script, [string[]]$a = @()) { $r = Invoke-Fx $envs $script $a; Test-Case $name $want $r.rc $r.last; return $r }
+function OkCase([string]$name, [int]$wx, [string]$grep, [hashtable]$envs, [string]$script, [string[]]$a = @()) {
+  $r = Invoke-Fx $envs $script $a; $why = ''
+  if ($r.rc -ne $wx) { $why += " exit=$($r.rc)(want $wx);" }
+  if ($grep -and $r.err -notmatch [regex]::Escape($grep)) { $why += " stderr lacks '$grep';" }
+  $sv = Test-Line $r.last; if ($sv) { $why += " schema: $sv;" }
+  if ($name -like 'help*' -and (Read-Field $r.last step) -ne 'help') { $why += ' last line is not the help JSON;' }
+  Add-Result $name $why ("exit=$($r.rc) last=$("$($r.last)".Substring(0, [Math]::Min(120, "$($r.last)".Length)))")
+  return $r
+}
+# Sj <case> <test {param($j)}> ...: a look-only answer (exit 0) that passes its schema and the test
+function Sj([string]$name, [scriptblock]$test, [hashtable]$envs, [string]$script, [string[]]$a = @()) {
+  $r = Invoke-Fx $envs $script $a; $why = ''
+  if ($r.rc -ne 0) { $why += " exit=$($r.rc)(want 0);" }
+  $sv = Test-Line $r.last; if ($sv) { $why += " schema: $sv;" }
+  $ok = $false; try { $ok = [bool](& $test ($r.last | ConvertFrom-Json)) } catch { $why += " test threw: $($_.Exception.Message);" }
+  if (-not $ok) { $why += " test failed: $test;" }
+  Add-Result $name $why ("exit=$($r.rc) last=$("$($r.last)".Substring(0, [Math]::Min(120, "$($r.last)".Length)))")
+}
+# Pv <case> <test {param($j)}> ...: a preview (exit 2) that passes preview.json and the test on payees, fee, rent
+function Pv([string]$name, [scriptblock]$test, [hashtable]$envs, [string]$script, [string[]]$a = @()) {
+  $r = Invoke-Fx $envs $script $a; $why = ''
+  if ($r.rc -ne 2) { $why += " exit=$($r.rc)(want 2);" }
+  $sv = Test-Line $r.last; if ($sv) { $why += " schema: $sv;" }
+  $ok = $false; try { $ok = [bool](& $test ($r.last | ConvertFrom-Json)) } catch { $why += " test threw: $($_.Exception.Message);" }
+  if (-not $ok) { $why += " payees fail: $test;" }
+  Add-Result $name $why ("exit=$($r.rc) fee=$(Read-Field $r.last feeLamports) rent=$(Read-Field $r.last rentLamports)")
+}
+# Cl <case> <want code> <money> <error text>: classify alone (every program-error row)
+function Cl([string]$name, [string]$want, [string]$m, [string]$e) {
+  $env:FX_E = $e; $env:FX_M = $m
+  try {
+    $cmd = '$ScriptFile = ''' + (Join-Path $repo 'direct\connect.ps1') + '''; $ScriptArgs = @(); $STEP = ''classify''; . ''' + (Join-Path $repo 'direct\lib.ps1') + '''; Invoke-Classify $env:FX_E $env:FX_M'
+    $ErrorActionPreference = 'Continue'
+    $o = & $psExe -NoProfile -ExecutionPolicy Bypass -Command $cmd 2>$null | Out-String
+    $rc = $LASTEXITCODE
+  } finally { Remove-Item Env:\FX_E, Env:\FX_M -ErrorAction Ignore }
+  Test-Case $name $want $rc (@($o -split "`r?`n" | Where-Object { $_.Trim() }) | Select-Object -Last 1)
+}
+
+$E429 = 'error: searching accounts: (*jsonrpc.RPCError)(0x30)({\n Code: (int) 429,\n Message: (string) (len=31) "Connection rate limits exceeded",\n Data: (interface {}) <nil>\n})'
+$EREFUSED = 'error: fetching config: rpc call getAccountInfo() on http://127.0.0.1:9: Post "http://127.0.0.1:9": dial tcp 127.0.0.1:9: connectex: No connection could be made because the target machine actively refused it.'
+$EPIPE = 'error: calling daemon: open \\.\pipe\ProtectedPrefix\Administrators\sentinel-dvpn\c1: The system cannot find the file specified.'
+$nodesNow = (Real $REAL_DVPN @('node', 'search', '--service', 'wireguard', '--live')) | ConvertFrom-Json
+$NODE_OK = [string](@($nodesNow) | Sort-Object { [long]$_.value.channel_price_per_gb } | Select-Object -First 1).address
+$none = @{}
+Log "faults.ps1 $([DateTime]::UtcNow.ToString('s'))Z on $env:COMPUTERNAME; PowerShell $($PSVersionTable.PSVersion); node $NODE_OK"
+
+# --- usage, help, parse ---
+[void](Fx usage-sol usage $none fund-device @('--sol', 'abc'))
+[void](Fx usage-cli usage @{ FX_MATCH = 'program params'; FX_ERR = 'error: unknown flag: --bogus' } refund)
+foreach ($s in 'refund', 'install', 'connect', 'close-all', 'status', 'selftest') { [void](OkCase "help-$s" 0 '' $none $s @('--help')) }
+$hf = & $psExe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repo 'direct\faults.ps1') --help | Select-Object -Last 1
+Add-Result help-faults $(if ((Read-Field $hf step) -eq 'help') { '' } else { ' no help JSON' }) 'faults.ps1 --help prints help, runs nothing'
+[void](Fx usage-instance usage @{ INSTANCE = 'c1;x' } connect)
+[void](Fx unsupported-os unsupported-os @{ FX_OS = '1' } connect)
+[void](OkCase help-on-other-os 0 '' @{ FX_OS = '1' } install @('--help'))
+[void](Fx usage-protocol usage @{ PROTOCOL = 'pptp' } connect)
+[void](Fx protocol-missing protocol-missing @{ KIT_DIR = "$FX\emptykit"; PROTOCOL = 'v2ray' } connect)
+# parse-all: every .ps1 parses (PowerShell parser) and is ASCII only (5.1 reads a file without a BOM as cp1252)
+$why = ''
+foreach ($f in Get-ChildItem -LiteralPath (Join-Path $repo 'direct') -Filter '*.ps1') {
+  $tok = $null; $err = $null
+  [void][System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$tok, [ref]$err)
+  if ($err.Count) { $why += " $($f.Name):parse($($err[0].Message));" }
+  if (@([System.IO.File]::ReadAllBytes($f.FullName) | Where-Object { $_ -gt 127 }).Count) { $why += " $($f.Name):non-ASCII;" }
+}
+Add-Result parse-all $why "$(@(Get-ChildItem -LiteralPath (Join-Path $repo 'direct') -Filter '*.ps1').Count) files: PowerShell parser + ASCII only"
+$r = Invoke-Fx @{ INSTANCE = 'fxzz' } fund-request
+Test-Case instance-carry no-device $r.rc $r.last
+Add-Result instance-carry-next $(if ((Read-Field $r.last next) -match "env:INSTANCE='fxzz'") { '' } else { ' next drops INSTANCE=fxzz' }) (Read-Field $r.last next)
+[void](Fx tool-missing tool-missing @{ PATH = "$env:SystemRoot\System32;$env:SystemRoot"; KIT_DIR = "$FX\emptykit" } disconnect)
+
+# --- keys ---
+[void](Fx no-key no-wallet @{ USERPROFILE = "$FX\nohome" } fund-request)
+$r = Invoke-Fx @{ USERPROFILE = "$FX\nohome" } connect
+Add-Result no-key-next $(if ((Read-Field $r.last next) -match 'KEYFILE=.*install\.ps1') { '' } else { ' next is not a KEYFILE install' }) (Read-Field $r.last next)
+[void](Fx no-device no-device @{ FX_MATCH = 'key show operator'; FX_ERR = 'error: key "operator" not found' } fund-request)
+[void](Fx keyfile-missing keyfile-missing @{ OWNER_KEYFILE = "$FX\none.json" } fund-request)
+[void](Fx keyfile-missing-kf keyfile-missing @{ KEYFILE = "$FX\none.json" } connect)
+# a copy of the owner key that Users (S-1-5-32-545) can read: the warning, the preview warning, then insecure-key
+$open = "$FX\owner-open.json"; Copy-Item -LiteralPath $OWNER_KEY -Destination $open
+& icacls.exe $open /grant '*S-1-5-32-545:R' | Out-Null
+[void](OkCase key-acl-open 0 'readable by' @{ OWNER_KEYFILE = $open; MIN_DVPN = '1'; MIN_OWNER_SOL = '1'; MIN_DEVICE_SOL = '1' } fund-request)
+Pv key-open-warnings { param($j) @($j.warnings).Count -eq 1 -and $j.warnings[0] -match 'icacls' } @{ OWNER_KEYFILE = $open } connect
+[void](Fx insecure-key insecure-key @{ OWNER_KEYFILE = $open } connect @('--yes'))
+[void](Fx insecure-key-fund insecure-key @{ OWNER_KEYFILE = $open } fund-device @('--sol', '0.001', '--yes'))
+
+# --- funding ---
+[void](Fx unfunded-dvpn not-funded @{ MIN_DVPN = '999000000000' } fund-request)
+[void](Fx fundreq-search-429 rpc-busy @{ FX_MATCH = 'node search'; FX_ERR = $E429 } fund-request)
+[void](Fx fundreq-balance-down rpc-unavailable @{ FX_MATCH = 'wallet balance'; FX_ERR = 'error: dial tcp: connection refused' } fund-request)
+[void](Fx unfunded-sol not-funded $none fund-device @('--sol', '1', '--yes'))
+[void](Fx device-sol device-sol @{ FX_START_ERR = 'error: Transaction simulation failed: InvalidAccountForFee' } connect @('--yes'))
+
+# --- daemon ---
+[void](Fx daemon-pipe daemon-unavailable @{ FX_MATCH = 'client sessions'; FX_ERR = $EPIPE } disconnect)
+[void](Fx status-pipe daemon-unavailable @{ FX_MATCH = 'client sessions'; FX_ERR = $EPIPE } status)
+& sc.exe stop $SERVICE | Out-Null; try { (Get-Service -Name $SERVICE).WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30)) } catch { Log "daemon stop wait: $($_.Exception.Message)" }
+[void](Fx status-daemon-down daemon-unavailable $none status)
+[void](OkCase daemon-down-disc 0 'no active session' $none disconnect)
+[void](OkCase daemon-down-refd 0 '' @{ FX_MATCH = 'search --owner'; FX_OUT = '[]' } refund)
+& sc.exe start $SERVICE | Out-Null; for ($i = 0; $i -lt 30 -and (Get-Service -Name $SERVICE).Status -ne 'Running'; $i++) { Start-Sleep -Seconds 1 }
+
+# --- RPC and sends ---
+[void](Fx rpc-429-read rpc-busy @{ FX_MATCH = 'program params'; FX_ERR = $E429 } refund)
+[void](Fx rpc-429-start rpc-busy @{ FX_START_ERR = $E429 } connect @('--yes'))
+[void](Fx escrow-below-min escrow-below-minimum @{ FX_START_ERR = 'error: opening channel: channel escrow below node minimum' } connect @('--yes'))
+$rt = Join-Path $env:LOCALAPPDATA "sentinel-direct\routes-$INSTANCE"
+Add-Result escrow-min-routes $(if (Test-Path -LiteralPath $rt) { " $rt still lists routes" } else { '' }) 'routes file after the failed start'
+[void](Fx rpc-refused rpc-unavailable @{ FX_MATCH = 'program params'; FX_ERR = $EREFUSED } refund)
+[void](Fx rpc-bogus-url rpc-unavailable @{ RPC_URL = 'http://127.0.0.1:9' } fund-device @('--sol', '0.001'))
+[void](Fx rpc-429-send rpc-busy @{ FX_CURL_SEND = '{"error":{"code":429,"message":"Too Many Requests"}}' } fund-device @('--sol', '0.001', '--yes'))
+[void](Fx send-refused unknown @{ FX_CURL_SEND = '{"error":{"code":-32002,"message":"Transaction simulation failed"}}' } fund-device @('--sol', '0.001', '--yes'))
+[void](Fx tx-mismatch tx-mismatch @{ FX_TAMPER = '1' } fund-device @('--sol', '0.001', '--yes'))
+[void](Fx send-unconfirmed unknown @{ FX_CURL_SEND = '{"result":"FaultsShimSignature1111111111111111111111111"}'; FX_CURL_STATUS = '{"result":{"value":[null]}}' } fund-device @('--sol', '0.001', '--yes'))
+# W30 offline: the message soltx.ps1 built passes its own check and fails one amount or recipient off (sol and token)
+$kp = New-Object byte[] 32; [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($kp)
+$W30S = ConvertTo-Base58 (Get-Ed25519Public $kp); $BH = '11111111111111111111111111111111'
+$T22 = 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb'; $MNT = 'Hen2LVP6KooGaXEvdSyCHWghsEY4gLLn7wix8z6zHFSa'
+function W30([string]$name, [string]$kind, [string[]]$build, [string[]]$other) {
+  $m = New-SolMessage $W30S $BH (Get-SolIxs $W30S $kind $build)
+  $own = (Test-SolMessage $m $W30S $kind $build).ok; $bad = Test-SolMessage $m $W30S $kind $other
+  Add-Result $name $(if ($own -and -not $bad.ok) { '' } else { " own=$own other=$($bad.ok)" }) $bad.text.Substring(0, [Math]::Min(110, $bad.text.Length))
+}
+W30 w30-sol-amount sol @($HOLDER, '1000000') @($HOLDER, '1000001')
+W30 w30-sol-to sol @($HOLDER, '1000000') @($NO_TA, '1000000')
+W30 w30-token-amount token @($NO_TA, $MNT, $HOLDER, '5000', '6', $T22, $HOLDER) @($NO_TA, $MNT, $HOLDER, '5001', '6', $T22, $HOLDER)
+W30 w30-token-rent token @($NO_TA, $MNT, $HOLDER, '5000', '6', $T22, $HOLDER) @($NO_TA, $MNT, $HOLDER, '5000', '6', $T22, $NO_TA)
+Add-Result ed25519-rfc8032 $(if (Test-Ed25519) { '' } else { ' RFC 8032 test 1 not reproduced' }) "PowerShell $($PSVersionTable.PSVersion) signer"
+
+# --- nodes ---
+$BOGUS_NODE = ('1' * 31) + '2'
+[void](Fx node-bogus node-gone @{ NODE = $BOGUS_NODE } connect)
+[void](Fx node-offline node-offline @{ NODE = $NODE_OK; FX_MATCH = 'node show'; FX_OUT = '{"value":{"uri":"https://faults.invalid:20000","channel_price_per_gb":2000}}' } connect)
+[void](Fx no-nodes no-nodes @{ FX_MATCH = 'node search --service wireguard'; FX_OUT = '[]' } connect)
+[void](Fx price-cap-auto price-cap @{ MAX_PRICE = '0.001' } connect)
+[void](Fx price-cap-node price-cap @{ MAX_PRICE = '0.001'; NODE = $NODE_OK } connect)
+[void](Fx usage-max-price usage @{ MAX_PRICE = 'abc' } connect)
+[void](Fx usage-unknown-flag usage $none connect @('--bogus'))
+[void](Fx usage-stray-arg usage $none refund @('yes'))
+[void](Fx usage-bare-sol usage $none fund-device @('--sol'))
+[void](Fx usage-selftest-flag usage $none selftest @('--bogus'))
+[void](Fx usage-selftest-hold usage @{ HOLD = 'abc' } selftest)
+[void](Fx usage-sol-empty usage $none fund-device @('--sol='))
+[void](OkCase sol-equals-form 2 '' $none fund-device @('--sol=0.001'))
+[void](Fx usage-escrow usage @{ ESCROW = 'abc' } connect)
+[void](Fx usage-escrow-zero usage @{ ESCROW = '0' } connect)
+[void](Fx escrow-too-small escrow-too-small @{ ESCROW = '1'; NODE = $NODE_OK } connect)
+[void](Fx usage-node usage @{ NODE = 'not-a-node' } connect)
+[void](Fx usage-units usage @{ UNITS = '1.5' } connect)
+[void](Fx close-all-no-to usage $none close-all)
+[void](Fx close-all-bad-to usage $none close-all @('--to', 'nope'))
+[void](OkCase close-all-dry 2 '' $none close-all @('--to', $HOLDER))
+[void](Fx close-all-no-ta no-token-account $none close-all @('--to', $NO_TA))
+[void](Fx close-all-sysvar usage $none close-all @('--to', 'SysvarC1ock11111111111111111111111111111111'))
+[void](Fx close-all-program usage $none close-all @('--to', 'J52dyXW3a6mkatvrQct3fo6dA9vqUtcsdBt5gGqrTBXs'))
+$pda = [string](@((Real $REAL_DVPN @('channel', 'search', '--owner', $OWNER)) | ConvertFrom-Json) | Select-Object -First 1).address
+if ($pda) { [void](Fx close-all-pda usage $none close-all @('--to', $pda)) }
+$pdaOk = if ($pda) { -not (Test-OnCurve $pda) } else { $true }
+Add-Result oncurve $(if ((Test-OnCurve $W30S) -and $pdaOk) { '' } else { ' a fresh key off the curve, or a channel PDA on it' }) "fresh key on the curve; channel PDA $(if ($pda) { $pda } else { '(none)' }) off it"
+[void](OkCase market-preview 2 'market: ' $none connect)
+Pv payees-connect { param($j) @($j.payees | Where-Object { $_.role -eq 'deposit' -and $_.payer -eq 'owner' -and $_.baseUnits -gt 0 -and $_.comesBack -eq 'unspent-part' }).Count -and @($j.payees | Where-Object { $_.role -eq 'rent' -and $_.payer -eq 'device' -and $_.lamports -eq 2169160 }).Count -and $j.feeLamports -ge 5000 } $none connect
+Pv grant-cap-default { param($j) $e = @($j.payees | Where-Object { $_.role -eq 'deposit' })[0].baseUnits; $j.what.Contains("open grant cap $($e * 10) + delegate $($e * 10) base units") -and @($j.payees | Where-Object { $_.lamports -eq 1671320 }).Count } @{ FX_MATCH = 'grant search'; FX_OUT = '[]' } connect
+Pv payees-fund-dev { param($j) @($j.payees).Count -eq 1 -and $j.payees[0].role -eq 'transfer' -and $j.payees[0].payer -eq 'owner' -and $j.payees[0].lamports -eq 1000000 -and $j.feeLamports -eq 5000 -and $j.rentLamports -eq 0 } $none fund-device @('--sol', '0.001')
+$CH_OPEN = '2' + ('1' * 42); $CH_DUE = '3' + ('1' * 42)
+$FX_REFUND_CH = "[{`"address`":`"$CH_OPEN`",`"value`":{`"status`":0,`"escrow`":2000,`"redeemed`":0,`"close_started_at`":0}},{`"address`":`"$CH_DUE`",`"value`":{`"status`":1,`"escrow`":1000000,`"redeemed`":12,`"close_started_at`":1}}]"
+Pv payees-refund { param($j) @($j.payees | Where-Object { $_.role -eq 'refund' -and $_.payer -eq 'program' -and $_.baseUnits -eq 999988 }).Count -and @($j.payees | Where-Object { $_.lamports -eq 2169160 }).Count -and $j.feeLamports -ge 15000 -and $j.rentLamports -eq 0 } @{ FX_MATCH = 'channel search'; FX_OUT = $FX_REFUND_CH } refund
+Pv payees-close-all { param($j) @($j.payees | Where-Object { $_.role -eq 'transfer' -and $_.to -eq $HOLDER }).Count -ge 1 -and $j.feeLamports -ge 5000 } $none close-all @('--to', $HOLDER)
+
+# --- sessions and tunnel ---
+[void](OkCase already-connected 0 '' @{ FX_MATCH = 'client sessions'; FX_OUT = "{`"sessions`":[{`"id`":`"fx-1`",`"status`":`"active`",`"node`":`"$NO_TA`",`"channel`":`"$NO_TA`",`"service`":`"wireguard`"}]}" } connect)
+$r = Fx session-active-refd session-active @{ FX_MATCH = 'client sessions'; FX_OUT = '{"sessions":[{"id":"fx-1","status":"active"}]}' } refund
+Add-Result session-active-look $(if ((Read-Field $r.last next) -match 'direct\\status\.ps1$') { '' } else { ' next is not status.ps1' }) (Read-Field $r.last next)
+Sj status-none { param($j) $j.connected -eq $false -and $null -eq $j.next -and $null -eq $j.session -and $null -eq $j.exitIp } @{ FX_MATCH = 'client sessions'; FX_OUT = '{"sessions":[]}' } status
+Sj status-ended { param($j) $j.connected -eq $false -and $null -eq $j.next } @{ FX_MATCH = 'client sessions'; FX_OUT = '{"sessions":[{"id":"fx-0","status":"ended","node":"N0"}]}' } status
+Sj status-connected { param($j) $j.connected -and $j.session -eq 'fx-1' -and $j.node -eq 'FaultsNode1' -and $j.protocol -eq 'wireguard' -and $j.channel -eq 'FaultsChan1' -and $j.exitIp -eq '203.0.113.9' -and $j.next -match 'disconnect\.ps1  # only if this run started' } `
+  @{ FX_MATCH = 'client sessions'; FX_IPIFY = '203.0.113.9'; FX_OUT = '{"sessions":[{"id":"fx-0","status":"ended"},{"id":"fx-1","status":"active","node":"FaultsNode1","service":"wireguard","channel":"FaultsChan1"}]}' } status
+Sj status-ip-page { param($j) $j.connected -and $null -eq $j.exitIp } @{ FX_MATCH = 'client sessions'; FX_IPIFY = '<html>"rate limited"</html>'; FX_OUT = '{"sessions":[{"id":"fx-1","status":"active","node":"N1","service":"v2ray","channel":"C1"}]}' } status
+[void](Fx usage-status-flag usage $none status @('--yes'))
+[void](Fx tunnel-failed tunnel-failed @{ FX_START_OUT = '{"session":{"id":"fx-s","channel":"FaultsShimChannel"}}' } connect @('--yes'))
+[void](OkCase tunnel-cleanup 0 '' $none disconnect)
+[void](OkCase ipify-page 0 '' @{ FX_IPIFY = '<html><b>"rate limited"</b></html>' } disconnect)
+[void](Fx usage-disconnect-flag usage $none disconnect @('--bogus'))
+
+# --- install: every refusal comes before anything is installed ---
+$rel = "$FX\rel"; [void](New-Item -ItemType Directory -Force -Path $rel)
+[System.IO.File]::WriteAllText("$rel\sentinel-dvpnd.exe", 'corrupted'); [System.IO.File]::WriteAllText("$rel\sentinel-dvpn.exe", 'corrupted')
+[System.IO.File]::WriteAllText("$rel\SHA256SUMS", ("{0}  sentinel-dvpnd.exe`n{0}  sentinel-dvpn.exe`n" -f ('0' * 64)))
+Compress-Archive -Path "$rel\*" -DestinationPath "$FX\bad.zip" -Force
+$badSha = (Get-FileHash -LiteralPath "$FX\bad.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
+[void](Fx checksum-inner checksum-mismatch @{ BUNDLE = "$FX\bad.zip"; BUNDLE_SHA256 = $badSha } install)
+[void](Fx checksum-bundle checksum-mismatch @{ BUNDLE = "$FX\bad.zip"; BUNDLE_SHA256 = ('1' * 64) } install)
+[void](Fx bundle-local-no-sha usage @{ BUNDLE = "$FX\bad.zip" } install)   # a local file needs BUNDLE_SHA256
+[void](Fx bundle-not-a-file usage @{ BUNDLE = "$FX\none.zip" } install)
+Copy-Item -LiteralPath $OWNER_KEY -Destination "$FX\k-same.json"
+[System.IO.File]::WriteAllText("$FX\k-bad.json", '[1,2]')
+$ok64 = New-Object byte[] 32; [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($ok64)
+[System.IO.File]::WriteAllText("$FX\k-other.json", '[' + ((@($ok64) + @(Get-Ed25519Public $ok64)) -join ',') + ']')
+[void](Fx keyfile-open key-unsafe @{ KEYFILE = $open } install)
+[void](Fx keyfile-not-a-key usage @{ KEYFILE = "$FX\k-bad.json" } install)
+[void](Fx keyfile-install-none keyfile-missing @{ KEYFILE = "$FX\k-none.json" } install)
+[void](Fx keyfile-owner-differs wrong-account @{ KEYFILE = "$FX\k-same.json"; OWNER = $NO_TA } install)
+[void](Fx keyfile-other-key wrong-account @{ KEYFILE = "$FX\k-other.json" } install)
+[void](OkCase keyfile-same 3 'already holds' @{ KEYFILE = "$FX\k-same.json"; BUNDLE = "$FX\none.zip" } install)   # kept, then stops at BUNDLE (usage): nothing reinstalled
+
+# --- classify: every program / daemon error row ---
+Cl cl-spending-limit spending-limit none 'Error Code: AmountExceedsAllowance. Error Number: 6024'
+Cl cl-device-permission device-permission none 'Error Code: PermissionNotGranted. Error Number: 6046'
+Cl cl-service-down service-down none 'Error Code: OperationPaused. Error Number: 6001'
+Cl cl-node-gone node-gone none 'Error Code: NodeNotListed. Error Number: 6015'
+Cl cl-node-stale node-stale none 'Error Code: NodeNotLive. Error Number: 6016'
+Cl cl-price-changed price-changed none 'Error Code: NodePriceChanged. Error Number: 6017'
+Cl cl-close-wait close-wait none 'Error Code: GraceNotElapsed. Error Number: 6035'
+Cl cl-not-closing not-closing none 'Error Code: ChannelNotClosing. Error Number: 6033'
+Cl cl-deposit-unusable deposit-unusable none 'Error Code: ChannelNotOpen. Error Number: 6032'
+Cl cl-nothing-withdraw nothing-to-withdraw none 'Error Code: BalanceZero. Error Number: 6023'
+Cl cl-insufficient not-funded none 'Transfer: insufficient lamports 100, need 2169160'
+Cl cl-session-active session-active none 'calling daemon: a session is already active'
+Cl cl-no-session no-session none 'calling daemon: no active session'
+Cl cl-wrong-account wrong-account none 'Error Code: ConstraintSeeds. Error Number: 2006'
+Cl cl-daemon-unclear daemon-unavailable unclear $EPIPE
+Cl cl-429-unclear rpc-busy unclear 'Code: (int) 429, Message: Connection rate limits exceeded'
+Cl cl-timeout-none rpc-unavailable none 'context deadline exceeded'
+Cl cl-timeout-unclear rpc-unavailable unclear 'context deadline exceeded'
+Cl cl-unknown-none unknown none 'something nobody has seen'
+Cl cl-unknown-unclear unknown unclear 'something nobody has seen'
+
+# --- live: is update-grant --allowance absolute? (the spending-limit next relies on it) ---
+$env:PATH = $PATH0
+$g = [string](@((Real $REAL_DVPN @('grant', 'search', '--granter', $OWNER, '--grantee', $DEVICE)) | ConvertFrom-Json) | Select-Object -First 1).address
+if ($g) {
+  $j1 = ((Real $REAL_DVPN @('grant', 'show', $g)) | ConvertFrom-Json).value; $a0 = [long]$j1.allowance
+  [void](Real $REAL_DVPN @('grant', 'update-grant', '--grant', $g, '--allowance', "$($a0 + 1)")); Start-Sleep -Seconds 8
+  $b = [long]((Real $REAL_DVPN @('grant', 'show', $g)) | ConvertFrom-Json).value.allowance
+  [void](Real $REAL_DVPN @('grant', 'update-grant', '--grant', $g, '--allowance', "$a0")); Start-Sleep -Seconds 8
+  $j3 = ((Real $REAL_DVPN @('grant', 'show', $g)) | ConvertFrom-Json).value
+  $same = (($j1 | ConvertTo-Json -Compress) -eq ($j3 | ConvertTo-Json -Compress))
+  Add-Result update-grant-absolute $(if ($b -eq $a0 + 1 -and $same) { '' } else { ' not absolute, or other grant fields changed' }) "allowance $a0 -> $($a0 + 1) gives $b -> back gives $($j3.allowance)"
+} else { Log 'update-grant-absolute  skipped: no grant' }
+
+Log 'not driven (code-read only): a kill mid-connect/mid-refund (Stop-Process runs no finally block; Ctrl+C does and prints interrupted), needs-root (needs a non-admin token), Start-Daemon start/pipe failures (only before a grant exists), a real bundle install (the live proof does it)'
+Remove-Item -LiteralPath $FX -Recurse -Force
+$ok = ($FAILN -eq 0)
+$nx = if ($ok) { 'powershell -NoProfile -ExecutionPolicy Bypass -File direct\selftest.ps1' } else { "Select-String -Path $LOG -Pattern 'FAIL'" }
+Log (([ordered]@{ ok = $ok; step = 'faults'; pass = $PASS; fail = $FAILN; log = $LOG; next = $nx }) | ConvertTo-Json -Compress)
+if ($ok) { exit 0 } else { exit 1 }

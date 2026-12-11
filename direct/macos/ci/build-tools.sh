@@ -93,8 +93,12 @@ lic() { # lic NAME FILE...: the first license file that exists → licenses/NAME
 # ─── static libraries for OpenVPN ───
 fetch openssl
 say "build openssl (static)"
-( cd "$WORK/src/openssl" && ./Configure darwin64-arm64-cc no-shared no-tests no-docs no-module --prefix="$DEPS" --libdir=lib >/dev/null \
+# --openssldir: where the CLI looks for openssl.cnf; none is shipped (pkey / pkeyutl need none)
+( cd "$WORK/src/openssl" && ./Configure darwin64-arm64-cc no-shared no-tests no-docs no-module --prefix="$DEPS" --libdir=lib \
+    --openssldir=/Library/SentinelDirect/ssl >/dev/null \
   && make -j"$JOBS" >/dev/null && make install_sw >/dev/null )
+# the openssl CLI too: macOS /usr/bin/openssl is LibreSSL, and lib.sh's signer needs ed25519 `pkeyutl -sign -rawin`
+install -m 755 "$DEPS/bin/openssl" "$OUT/tools/openssl"
 lic openssl "$WORK/src/openssl/LICENSE.txt"
 
 fetch lzo
@@ -187,6 +191,25 @@ if awk -F': *' '$2 !~ /[0-9]+\.[0-9]+/ { print; f = 1 } END { exit !f }' "$OUT/v
   echo "a tool did not print a version (above)" >&2; exit 1
 fi
 "$OUT/tools/bash" -c '[ "${BASH_VERSINFO[0]}" -ge 4 ]' || { echo "built bash is not 4+" >&2; exit 1; }
+# the exact openssl calls lib.sh's sol_send makes: ed25519 key, DER public key, raw one-shot sign
+say "openssl ed25519 smoke test (lib.sh sol_send)"
+echo "openssl:      $("$OUT/tools/openssl" version)" | tee -a "$OUT/versions.txt" >&2
+( umask 077; t=$(mktemp -d "$WORK/ossl.XXXXXX")
+  "$OUT/tools/openssl" genpkey -algorithm ed25519 -out "$t/k.pem" \
+  && "$OUT/tools/openssl" pkey -in "$t/k.pem" -pubout -outform DER | tail -c 32 | od -An -tx1 | tr -d ' \n' | grep -qE '^[0-9a-f]{64}$' \
+  && printf 'message' > "$t/m.bin" \
+  && "$OUT/tools/openssl" pkeyutl -sign -inkey "$t/k.pem" -rawin -in "$t/m.bin" -out "$t/s.bin" \
+  && [ "$(wc -c < "$t/s.bin" | tr -d ' ')" = 64 ] \
+  && "$OUT/tools/openssl" pkeyutl -verify -pubin -inkey <("$OUT/tools/openssl" pkey -in "$t/k.pem" -pubout) -rawin -in "$t/m.bin" -sigfile "$t/s.bin" >&2
+  rc=$?; rm -rf "$t"; exit $rc ) || { echo "openssl cannot do lib.sh's ed25519 sign" >&2; exit 1; }
+# what macOS itself has, for the record (LibreSSL): does IT do it? (informational, never fails the run)
+{ echo "system openssl: $(/usr/bin/openssl version 2>&1)"
+  t=$(mktemp -d "$WORK/sys.XXXXXX")
+  if /usr/bin/openssl genpkey -algorithm ed25519 -out "$t/k.pem" 2>"$t/e" && printf m > "$t/m" \
+     && /usr/bin/openssl pkeyutl -sign -inkey "$t/k.pem" -rawin -in "$t/m" -out "$t/s" 2>>"$t/e"; then
+    echo "system openssl ed25519 -rawin sign: works"
+  else echo "system openssl ed25519 -rawin sign: FAILS ($(tr '\n' ' ' < "$t/e" | cut -c1-200))"; fi
+  rm -rf "$t"; } | tee -a "$OUT/versions.txt" >&2
 
 say "SHA256SUMS"
 ( cd "$OUT" && find tools -type f | LC_ALL=C sort | while read -r f; do shasum -a 256 "$f"; done ) > "$OUT/SHA256SUMS"

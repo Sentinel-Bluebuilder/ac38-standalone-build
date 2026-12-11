@@ -1,0 +1,173 @@
+# direct/macos/ci/macos-walk.yml: the macOS standalone live proof (owner AC-SA-MAC; the LEAD installs it as
+# .github/workflows/macos-walk.yml in the run repo, next to the whole direct/ tree and docs/DIRECT-REFERENCE.md,
+# mirrored at a pinned sha that walk.sh records in run.txt).
+# Two jobs, so the long, billed runner does only the money walk:
+#   checks  short, signs nothing: install from the bundle + install state + direct/faults.sh
+#   walk    long: install, fund, the 6-protocol walk, close-all after the 2 h close grace (timeout 300 min)
+# Spends devnet money from the WALK_KEY secret (set by the LEAD from the key file; nobody else sees it).
+# Bundle: EITHER a workflow artifact of this repo (bundle_run_id + bundle_artifact, the UNPACKED bundle) OR a
+# release directory URL (bundle_url).
+name: macos-walk
+
+on:
+  workflow_dispatch:
+    inputs:
+      to:
+        description: 'close-all address (where both keys are swept at the end)'
+        required: true
+      bundle_url:
+        description: 'release dir with SHA256SUMS + standalone-darwin-arm64.tar.gz (leave empty to use an artifact)'
+        default: ''
+      bundle_run_id:
+        description: 'run id that uploaded the unpacked bundle artifact (when bundle_url is empty)'
+        default: ''
+      bundle_artifact:
+        description: 'artifact name of the unpacked bundle'
+        default: 'standalone-darwin-arm64'
+      protocols:
+        description: 'protocols, the first gets the full walk'
+        default: 'wireguard amneziawg openvpn v2ray xray hysteria2'
+      jobs:
+        description: 'both | checks | walk'
+        default: 'both'
+        type: choice
+        options: [both, checks, walk]
+
+permissions:
+  contents: read
+  actions: read   # download an artifact of another run in this repo
+
+concurrency:
+  group: macos-walk   # one wallet: never two runs at once
+  cancel-in-progress: false
+
+env:
+  BUNDLE_URL_IN: ${{ inputs.bundle_url }}
+
+jobs:
+  checks:
+    if: inputs.jobs != 'walk'
+    runs-on: macos-15
+    timeout-minutes: 40
+    env:
+      KEYFILE: ${{ runner.temp }}/walk-key/owner.json
+      EV: ${{ github.workspace }}/evidence-checks
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: bundle from artifact
+        if: inputs.bundle_url == ''
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.bundle_artifact }}
+          run-id: ${{ inputs.bundle_run_id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/bundle
+      - name: bundle exec bits (artifact zips drop them; install.sh checks hashes, not modes)
+        if: inputs.bundle_url == ''
+        run: find "$RUNNER_TEMP/bundle" -type f -exec chmod 755 {} +
+      - name: key file (0600, never printed)
+        env:
+          WALK_KEY: ${{ secrets.WALK_KEY }}
+        run: |
+          umask 077; mkdir -p "$(dirname "$KEYFILE")"
+          [ -n "$WALK_KEY" ] || { echo 'secret WALK_KEY is empty'; exit 1; }
+          printf '%s' "$WALK_KEY" > "$KEYFILE"; chmod 600 "$KEYFILE"
+          echo "key file written ($(wc -c < "$KEYFILE" | tr -d ' ') bytes)"
+      - name: install + faults
+        run: |
+          if [ -z "$BUNDLE_URL_IN" ]; then export BUNDLE_DIR="$RUNNER_TEMP/bundle"; else export BUNDLE_URL="$BUNDLE_URL_IN"; fi
+          MODE=checks /bin/bash direct/macos/ci/walk.sh
+      - name: summary
+        if: always()
+        run: cat "$EV/RESULT.md" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || echo 'no RESULT.md' >> "$GITHUB_STEP_SUMMARY"
+      - name: delete the key (always)
+        if: always()
+        run: |
+          sudo launchctl bootout system/co.sentinel.direct.sentinel-dvpnd.c1 2>/dev/null || echo 'service was not loaded'
+          rm -P "$KEYFILE" 2>/dev/null || rm -f "$KEYFILE"
+          rm -P "$HOME/.sentinel-dvpn/keys/owner.json" 2>/dev/null || echo 'no owner key copy in HOME'
+          [ ! -e "$KEYFILE" ] && echo 'key file deleted'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: standalone-macos-checks-evidence
+          path: ${{ github.workspace }}/evidence-checks
+          if-no-files-found: warn
+          retention-days: 90
+
+  walk:
+    needs: checks
+    # after checks passed, or alone (jobs=walk); never after a failed checks job
+    if: always() && inputs.jobs != 'checks' && (needs.checks.result == 'success' || needs.checks.result == 'skipped')
+    runs-on: macos-15
+    timeout-minutes: 300
+    env:
+      KEYFILE: ${{ runner.temp }}/walk-key/owner.json
+      EV: ${{ github.workspace }}/evidence
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: bundle from artifact
+        if: inputs.bundle_url == ''
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.bundle_artifact }}
+          run-id: ${{ inputs.bundle_run_id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/bundle
+      - name: bundle exec bits
+        if: inputs.bundle_url == ''
+        run: find "$RUNNER_TEMP/bundle" -type f -exec chmod 755 {} +
+      - name: key file (0600, never printed)
+        env:
+          WALK_KEY: ${{ secrets.WALK_KEY }}
+        run: |
+          umask 077; mkdir -p "$(dirname "$KEYFILE")"
+          [ -n "$WALK_KEY" ] || { echo 'secret WALK_KEY is empty'; exit 1; }
+          printf '%s' "$WALK_KEY" > "$KEYFILE"; chmod 600 "$KEYFILE"
+          echo "key file written ($(wc -c < "$KEYFILE" | tr -d ' ') bytes)"
+      - name: walk
+        env:
+          TO: ${{ inputs.to }}
+          PROTOCOLS: ${{ inputs.protocols }}
+        run: |
+          if [ -z "$BUNDLE_URL_IN" ]; then export BUNDLE_DIR="$RUNNER_TEMP/bundle"; else export BUNDLE_URL="$BUNDLE_URL_IN"; fi
+          MODE=walk /bin/bash direct/macos/ci/walk.sh
+      - name: summary
+        if: always()
+        run: cat "$EV/RESULT.md" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || echo 'no RESULT.md' >> "$GITHUB_STEP_SUMMARY"
+      - name: stop any session and the service (always)
+        if: always()
+        run: |
+          sh direct/disconnect.sh > /dev/null 2>&1 || echo 'disconnect: nothing to stop or it failed (see evidence)'
+      # the job died before close-all finished: the device key dies with this runner, so its SOL goes back to
+      # the owner key now (the owner recovers it, and the channel tDVPN, later with refund.sh / close-all.sh)
+      - name: rescue device SOL to the owner key (always, unless close-all finished)
+        if: always()
+        run: |
+          if [ -f "$EV/.closed" ]; then echo 'close-all finished: nothing to rescue'; exit 0; fi
+          mkdir -p "$EV"
+          sh direct/macos/ci/rescue-device.sh > "$EV/rescue-device.out" 2> "$EV/rescue-device.err" || echo "rescue-device exit $? (see evidence)"
+          tail -1 "$EV/rescue-device.out" || echo 'no rescue output'
+      - name: stop the service (always)
+        if: always()
+        run: sudo launchctl bootout system/co.sentinel.direct.sentinel-dvpnd.c1 2>/dev/null || echo 'service was not loaded'
+      - name: key scan of the late evidence, then delete the key (always)
+        if: always()
+        run: |
+          if [ -f "$KEYFILE" ] && [ -d "$EV" ] && grep -rqF -- "$(head -c 40 "$KEYFILE" | tr -d ' \n')" "$EV"; then
+            echo 'KEY MATERIAL FOUND IN EVIDENCE: deleting it'; rm -rf "$EV"
+          fi
+          rm -P "$KEYFILE" 2>/dev/null || rm -f "$KEYFILE"
+          rm -P "$HOME/.sentinel-dvpn/keys/owner.json" 2>/dev/null || echo 'no owner key copy in HOME'
+          [ ! -e "$KEYFILE" ] && echo 'key file deleted'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: standalone-macos-evidence
+          path: ${{ github.workspace }}/evidence
+          if-no-files-found: warn
+          retention-days: 90

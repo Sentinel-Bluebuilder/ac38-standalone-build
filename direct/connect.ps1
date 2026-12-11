@@ -1,0 +1,225 @@
+# --- direct\connect.ps1: connect through a Sentinel node with the CLI and our daemon only (Windows) ---
+#
+#   powershell -NoProfile -ExecutionPolicy Bypass -File direct\connect.ps1          # PREVIEW: what it would sign, exit 2
+#   powershell -NoProfile -ExecutionPolicy Bypass -File direct\connect.ps1 --yes    # does it (or $env:YES='1')
+#   $env:PROTOCOL='v2ray'; powershell -NoProfile -ExecutionPolicy Bypass -File direct\connect.ps1 --yes
+#
+# Run it from an administrator PowerShell (the daemon pipe and route.exe are admin-only).
+# Steps (each raw command is printed before it runs):
+#   1. grant: the daemon's device key may spend for your owner key only through an on-chain grant. If none
+#      exists, opens one capped at ALLOWANCE (default 10 deposits at the picked node's price) and approves the
+#      same amount as the token delegate. The cap is the most the device can ever lock in channels
+#   2. node: NODE, or the cheapest live node of PROTOCOL (wireguard, amneziawg, openvpn, v2ray, xray, hysteria2;
+#      default wireguard) at or below the price cap: MAX_PRICE (tDVPN/GB), else p75 of the live nodes
+#      (50 tDVPN/GB when fewer than 3). Above the cap: price-cap (exit 4). The protocol's program must be
+#      installed (protocol-missing, exit 3, before anything is signed)
+#   3. route exceptions: the node's own IP and every remote-session client of this box (SSH, RDP, WinRM)
+#      go via the normal gateway (route add <ip> mask 255.255.255.255 <gateway>), so the tunnel never cuts them
+#   4. client start: reuses your open channel to that node, else opens a new one with ESCROW (default the node
+#      price x UNITS, UNITS=1 GB). Always passed: the config default is 1000 tDVPN
+#   5. checks the exit IP (through the session's SOCKS port when the protocol is a proxy) and prints
+#      {"ok","exitIp","protocol","next",...}
+$ScriptFile = $PSCommandPath; $ScriptArgs = $args; $STEP = 'connect'
+. (Join-Path $PSScriptRoot 'lib.ps1')
+Invoke-Direct {
+  Read-Args
+  # settings are checked before anything is read or signed (usage, exit 3)
+  foreach ($p in @(@('ESCROW', 'a whole number of base units above 0'), @('ALLOWANCE', 'a whole number of base units above 0'), @('UNITS', 'a whole number of GB above 0'))) {
+    $v = [Environment]::GetEnvironmentVariable($p[0])
+    if ($null -ne $v -and $v -notmatch '^[1-9][0-9]*$') { Fail $E_USAGE usage "$($p[0]) must be $($p[1]) (got $v)" ((Unset $p[0]) + '; ' + (D connect)) none }
+  }
+  if ($env:NODE -and $env:NODE -notmatch '^[1-9A-HJ-NP-Za-km-z]{32,44}$') { Fail $E_USAGE usage "NODE is not a base58 node address: $env:NODE" ((Unset NODE) + '; ' + (D connect)) none }
+  if ($env:MAX_PRICE -and ($env:MAX_PRICE -notmatch '^([0-9]+([.][0-9]{1,6})?|[.][0-9]{1,6})$' -or (ConvertTo-BaseUnits $env:MAX_PRICE) -le 0)) {
+    Fail $E_USAGE usage "MAX_PRICE must be tDVPN per GB above 0, up to 6 decimals (got $env:MAX_PRICE)" ((Unset MAX_PRICE) + '; ' + (D connect)) none
+  }
+  Assert-Tool sentinel-dvpn; Assert-Tool curl
+  Assert-Admin
+  Assert-Protocol
+
+  $PERMISSIONS = '788529152'                       # 0x2f000000: the client permissions the daemon's doctor asks for
+  $ANY_TARGET = '11111111111111111111111111111111'
+  $units = [long]$UNITS
+  $self = if ($env:NODE) { (SetEnv NODE $env:NODE) + '; ' + (D connect) } else { D connect }
+
+  $owner = Get-OwnerAddress
+  $device = Get-DeviceAddress
+
+  # --- plan (read-only) ---
+  $sj = Get-ActiveSession none
+  if ($sj) {   # already connected: nothing to do, nothing signed (ok, not a failure)
+    $proxy = "$($sj.proxy_endpoint)$($sj.proxyEndpoint)"
+    $exitIp = Get-PublicIp 10 $proxy
+    Out-Summary connect (D disconnect) ([ordered]@{ alreadyConnected = $true; note = "session $($sj.id) was already active; nothing was signed"
+        exitIp = $exitIp; beforeIp = ''; nodeIp = ''; node = [string]$sj.node; session = [string]$sj.id; channel = [string]$sj.channel; protocol = [string]$sj.service })
+    exit 0
+  }
+
+  # market: cap = MAX_PRICE, else p75 of the live nodes of PROTOCOL (50 tDVPN/GB when < 3), never below ALLOWANCE / 10
+  # per unit; escrow = node price x UNITS; grant cap = 10 escrows
+  $nodes = @(Read-Json (Invoke-Try none sentinel-dvpn @('node', 'search', '--service', $PROTOCOL, '--live')) 'node search' | Where-Object { $_ })
+  $mk = Get-Market $nodes
+  $priceCap = if ($env:MAX_PRICE) { ConvertTo-BaseUnits $env:MAX_PRICE } else { $mk.P75 }
+  if ($env:ALLOWANCE -and -not $env:MAX_PRICE -and $priceCap -lt [Math]::Floor([long]$env:ALLOWANCE / 10 / $units)) {
+    $priceCap = [long][Math]::Floor([long]$env:ALLOWANCE / 10 / $units)
+  }
+  Write-Note "market: $($mk.N) $PROTOCOL nodes, p50 $(Format-Tdvpn $mk.P50) / p75 $(Format-Tdvpn $mk.P75) tDVPN/GB; cap $(Format-Tdvpn $priceCap) tDVPN/GB x $units GB"
+
+  $grants = @(Read-Json (Invoke-Try none sentinel-dvpn @('grant', 'search', '--granter', $owner, '--grantee', $device)) 'grant search' | Where-Object { $_ })
+  $script:GRANT = if ($grants.Count) { [string]$grants[0].address } else { '' }
+  $script:LEFT = ''
+  if ($GRANT) { $script:LEFT = [string](Read-Json (Invoke-Try none sentinel-dvpn @('grant', 'show', $GRANT)) 'grant show').value.allowance }
+
+  $node = $env:NODE
+  if (-not $node) {
+    if (-not $nodes.Count) {
+      # no-nodes, per protocol: next names a protocol that has live nodes (read only, nothing signed)
+      $other = ''
+      foreach ($p in $PROTOCOLS) {
+        if ($p -eq $PROTOCOL) { continue }
+        $r = Invoke-Native sentinel-dvpn @('node', 'search', '--service', $p, '--live')
+        if ($r.code -eq 0) { try { if (@($r.out | ConvertFrom-Json | Where-Object { $_ }).Count) { $other = $p; break } } catch { Write-Note "node search $p`: not JSON" } }
+      }
+      $nx = if ($other) { (SetEnv PROTOCOL $other) + '; ' + (D connect) } else { 'Start-Sleep -Seconds 60; ' + $CMD }
+      Fail $E_OTHER no-nodes "no live $PROTOCOL node found$(if ($other) { "; $other has live nodes" })" $nx none
+    }
+    $pick = Get-CheapestUnder $nodes $priceCap
+    if (-not $pick) {
+      $low = (@($nodes | ForEach-Object { Get-Price $_ } | Where-Object { $null -ne $_ } | Measure-Object -Minimum)).Minimum
+      Fail $E_OPERATOR price-cap "cheapest $PROTOCOL node above the cap: $(Format-Tdvpn $low) tDVPN/GB (cap $(Format-Tdvpn $priceCap)); set MAX_PRICE=$(Format-Tdvpn $low)" `
+        ((SetEnv MAX_PRICE (Format-Tdvpn $low)) + '; ' + (D connect)) none
+    }
+    $node = $pick.address
+  }
+  $nodej = Read-Json (Invoke-Try none sentinel-dvpn @('node', 'show', $node)) 'node show'
+  $uri = [string]$nodej.value.uri
+  $price = Get-Price $nodej
+  if ($null -eq $price) { Fail $E_OTHER node-gone "node $node has no price in its account" ((Unset NODE) + '; ' + (D connect)) none }
+  if ($price -gt $priceCap) {
+    Fail $E_OPERATOR price-cap "node $node costs $(Format-Tdvpn $price) tDVPN/GB, above the cap $(Format-Tdvpn $priceCap); set MAX_PRICE=$(Format-Tdvpn $price)" `
+      ((SetEnv MAX_PRICE (Format-Tdvpn $price)) + '; ' + (SetEnv NODE $node) + '; ' + (D connect)) none
+  }
+  # escrow-too-small: the node takes its first block (100 MB = a tenth of the GB price) at connect
+  $minEscrow = [long][Math]::Floor(($price + 9) / 10)
+  if ($env:ESCROW -and [long]$env:ESCROW -lt $minEscrow) {
+    Fail $E_USAGE escrow-too-small "ESCROW=$env:ESCROW base units is below this node's first 100 MB block, $minEscrow base units ($(Format-Tdvpn $minEscrow) tDVPN at $(Format-Tdvpn $price) tDVPN/GB); nothing was signed" `
+      ((SetEnv ESCROW "$minEscrow") + '; ' + (SetEnv NODE $node) + '; ' + (D connect)) none
+  }
+  $escrow = if ($env:ESCROW) { [long]$env:ESCROW } else { $price * $units }
+  $allowance = if ($env:ALLOWANCE) { [long]$env:ALLOWANCE } else { 10 * $escrow }   # default grant cap: 10 deposits at this price
+  if (-not $LEFT) { $script:LEFT = "$allowance" }
+  Write-Note "grant cap $(Format-Tdvpn $allowance) tDVPN ($(if ($GRANT) { "grant $GRANT has $(Format-Tdvpn ([long]$LEFT)) left" } else { "new grant: 10 deposits of $(Format-Tdvpn $escrow) tDVPN; ALLOWANCE=<base units> sets another" }))"
+  $hostName = ($uri -replace '^https?://', '' -replace '/.*$', '' -replace ':[0-9]+$', '')
+  $nodeIp = ''
+  if ($hostName -match '^([0-9]{1,3}\.){3}[0-9]{1,3}$') { $nodeIp = $hostName }
+  else {
+    try { $nodeIp = [string](@([System.Net.Dns]::GetHostAddresses($hostName) | Where-Object { $_.AddressFamily -eq 'InterNetwork' })[0]) }
+    catch { Write-Note "cannot resolve $hostName`: $($_.Exception.Message)" }
+  }
+  if (-not $nodeIp) { Fail $E_OTHER node-offline "cannot resolve node host $hostName" ((Unset NODE) + '; ' + (D connect)) none }
+
+  $chs = @(Read-Json (Invoke-Try none sentinel-dvpn @('channel', 'search', '--owner', $owner, '--node', $node)) 'channel search' | Where-Object { $_ })
+  $channel = [string](@($chs | Where-Object { $_.value.status -eq 0 }) | Select-Object -First 1).address
+  if (-not $channel -and [long]$LEFT -lt $escrow) { Fail $E_OPERATOR spending-limit "grant allowance $LEFT < escrow $escrow" (Get-RaiseCapCmd) none }
+
+  $what = ''
+  if (-not $GRANT) {
+    $what = "open grant cap $allowance + delegate $allowance base units ($(Format-Tdvpn $allowance) tDVPN = 10 deposits at this price, a running total that closes do not give back; ALLOWANCE=<base units> sets another) (owner pays ~0.0017 SOL rent, back on close-grant); "
+    Add-Payee rent "new grant account (program $PROGRAM_ID)" 0 $RENT_GRANT yes owner
+    Add-FeeTx 2   # grant open-grant + wallet approve-delegate, both signed by the owner
+  }
+  if ($channel) {
+    $what += "spend from open channel $channel to node $node ($price base units/GB, $PROTOCOL; no new deposit)"
+    $script:FEE_NOTE = "reusing channel $channel sends no new transaction; the node redeems your signed vouchers itself"
+  } else {
+    $what += "deposit $escrow base units ($(Format-Tdvpn $escrow) tDVPN = $units GB) into a new channel to node $node ($(Format-Tdvpn $price) tDVPN/GB, $PROTOCOL; device pays ~0.0022 SOL rent, back on close)"
+    Add-Payee deposit $node $escrow 0 unspent-part owner
+    Add-Payee rent "new channel account (program $PROGRAM_ID)" 0 $RENT_CHANNEL yes device
+    $users = @(Read-Json (Invoke-Try none sentinel-dvpn @('user', 'search', '--owner', $owner)) 'user search' | Where-Object { $_ })
+    if (-not $users.Count) { Add-Payee rent "new user account (program $PROGRAM_ID)" 0 $RENT_USER no device }
+    Add-FeeTx 1   # the daemon's channel open, signed and paid by the device
+    $script:FEE_NOTE = 'the node is paid only what it redeems from the escrow; the rest comes back through refund.ps1'
+  }
+  Confirm $what $self
+
+  # --- 1. grant + delegate ---
+  $note = ''
+  if (-not $GRANT) {
+    [void](Invoke-Try none sentinel-dvpn @('grant', 'open-grant', '--grantee', $device, '--target', $ANY_TARGET, '--permissions', $PERMISSIONS, '--never-expires', '--allowance', "$allowance"))
+    Start-Sleep -Seconds 7   # 7 s between transactions of one wallet
+    [void](Invoke-Try none sentinel-dvpn @('wallet', 'approve-delegate', '--amount-base-units', "$allowance"))
+    $note = 'No tDVPN was paid and no deposit is open. This run signed the grant and the delegate (about 0.0017 SOL rent plus two fees); they stay for the next connect, and close-all.ps1 returns the rent.'
+  }
+
+  # --- 2. daemon: starts only once the grant exists ---
+  Start-Daemon $note
+
+  # --- 2b. OpenVPN needs its "OpenVPN Wintun" adapter (UPSTREAM-GAPS #27/#57: an AmneziaWG or Xray session can delete it) ---
+  if ($PROTOCOL -eq 'openvpn') {
+    $tapctl = Join-Path $PF 'OpenVPN\bin\tapctl.exe'
+    $l = Invoke-Native $tapctl @('list')
+    if ("$($l.out)$($l.err)" -notmatch 'OpenVPN Wintun') {
+      Invoke-Step $E_OTHER protocol-missing (D install) none $tapctl @('create', '--hwid', 'wintun', '--name', 'OpenVPN Wintun')
+    }
+  }
+
+  # --- 3. route exceptions ---
+  $gw = Get-DefaultRoute
+  if (-not $gw) { Fail $E_OTHER route-failed 'no IPv4 default route: the node route cannot be added' 'Get-NetRoute -DestinationPrefix 0.0.0.0/0' none }
+  [void](New-Item -ItemType Directory -Force -Path (Split-Path -Parent $ROUTES))
+  $script:ExitExtra = { Remove-HostRoutes }   # a failure from here on removes the routes this run added
+  $kept = @()
+  foreach ($ip in @(@($nodeIp) + @(Get-GuardIps) | Select-Object -Unique)) {
+    Add-HostRoute $ip $gw
+    $kept += $ip
+    [System.IO.File]::WriteAllLines($ROUTES, [string[]]$kept)
+  }
+  $beforeIp = Get-PublicIp 10
+  # from here a deposit may open: a stop without a JSON line reports money as unclear
+  $script:MONEY_STATE = if ($channel) { 'refund' } else { 'unclear' }
+
+  # --- 4. start ---
+  # if client start fails, no tunnel is up: remove the routes added above so nothing is left behind
+  $script:ExitExtra = { Remove-HostRoutes }
+  if ($channel) {
+    $out = Invoke-Dclient refund @('start', '--instance', $INSTANCE, '--node', $node, '--channel', $channel)
+  } else {
+    # one retry on a public-RPC 429, and only after checking whether the first try opened a channel
+    $r1 = Invoke-TryRaw sentinel-dvpn @('client', 'start', '--instance', $INSTANCE, '--node', $node, '--new-channel', '--mode', 'voucher', '--escrow-base-units', "$escrow")
+    if ($r1.ok) { $out = $r1.out }
+    else {
+      if (-not (Test-RpcBusy $r1.err)) { Invoke-Classify (Get-Squash $r1.err) unclear }
+      Write-Note 'RPC busy (429) on client start: checking for a channel, then retrying once in 30 s'
+      Start-Sleep -Seconds 30
+      $chs2 = @(Read-Json (Invoke-Try none sentinel-dvpn @('channel', 'search', '--owner', $owner, '--node', $node)) 'channel search' unclear | Where-Object { $_ })
+      $opened = [string](@($chs2 | Where-Object { $_.value.status -eq 0 }) | Select-Object -First 1).address
+      if ($opened) {
+        Write-Note "the first try opened channel $opened; reusing it"
+        $out = Invoke-Dclient refund @('start', '--instance', $INSTANCE, '--node', $node, '--channel', $opened)
+      } else {
+        $out = Invoke-Dclient unclear @('start', '--instance', $INSTANCE, '--node', $node, '--new-channel', '--mode', 'voucher', '--escrow-base-units', "$escrow")
+      }
+    }
+  }
+  Write-Note $out
+  $script:ExitExtra = $null   # the session is up: the routes are now disconnect.ps1's to remove
+  $so = Read-Json $out 'client start' open
+  $session = [string]$so.session.id; $channel = [string]$so.session.channel
+  $proxy = "$($so.session.proxy_endpoint)$($so.session.proxyEndpoint)"
+  $script:MONEY_STATE = 'open'   # the session runs on a funded channel
+
+  # --- 5. exit IP (proxy protocols: through the session's SOCKS port) ---
+  Start-Sleep -Seconds 3
+  $exitIp = Get-PublicIp 15
+  if ($proxy -and ($exitIp -eq $beforeIp -or $exitIp -eq 'unknown')) {
+    Write-Note "the session is a SOCKS proxy at $proxy; checking the exit IP through it"
+    $exitIp = Get-PublicIp 15 $proxy
+  }
+  if ($exitIp -eq $beforeIp -or $exitIp -eq 'unknown') {
+    Fail $E_OTHER tunnel-failed "exit IP is $exitIp (before: $beforeIp); traffic is not going through the node ($PROTOCOL$(if ($proxy) { ", proxy $proxy" }))" `
+      (Then (D disconnect) (D refund)) open "A deposit is open in channel $channel`: $(D disconnect), then $(D refund '--yes') closes it."
+  }
+  $extra = [ordered]@{ exitIp = $exitIp; beforeIp = $beforeIp; nodeIp = $nodeIp; node = $node; session = $session; channel = $channel; protocol = $PROTOCOL }
+  if ($proxy) { $extra['proxy'] = $proxy }
+  Out-Summary connect (D disconnect) $extra
+  exit 0
+}

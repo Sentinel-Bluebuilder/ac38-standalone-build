@@ -1,0 +1,629 @@
+# --- direct/lib.ps1: shared helpers for the Windows direct\ scripts (dot-sourced, not run) ---
+#
+# The Windows twin of direct/lib.sh. Every script prints each raw command on stderr as "+ <command>" before
+# it runs it, so you can copy any step and run it by hand. The LAST stdout line is always one JSON object:
+#   success: {"ok":true,"step":"...","next":"...", ...}
+#   failure: {"ok":false,"step":"...","code":"...","money":"...","moneyNote":"...","error":"...","next":"..."}
+#   preview: {"ok":false,"needsConfirm":true,"step":"...","what":"...","next":"<same command> --yes"}
+# Exit codes (the same as Path A and direct/*.sh):
+#   0 ok - 1 failed (default) - 2 needs --yes - 3 usage - 4 needs you or your funder - 5 refused for safety
+#   6 network / RPC and no deposit can be open
+# "next" is ONE PowerShell command line (5.1 and 7): steps are joined with "; " and a step that must only
+# run after the one before succeeded is wrapped as "a; if ($?) { b }" (5.1 has no &&).
+# Each script, before dot-sourcing this file, sets:
+#   $ScriptFile = $PSCommandPath; $ScriptArgs = $args; $STEP = '<step>'
+# and then runs its body inside Invoke-Direct { ... }.
+# No python3, openssl or jq: JSON is ConvertFrom-Json / ConvertTo-Json, signing is direct\soltx.ps1,
+# HTTP is curl.exe (in Windows 10 1803 and later), as in lib.sh so the fault shims work the same.
+# ASCII only: Windows PowerShell 5.1 reads a script without a BOM as cp1252.
+
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Off
+$script:HERE = $PSScriptRoot
+. (Join-Path $HERE 'soltx.ps1')
+
+$script:E_OTHER = 1; $script:E_CONFIRM = 2; $script:E_USAGE = 3; $script:E_OPERATOR = 4; $script:E_SAFETY = 5; $script:E_NETWORK = 6
+$script:LineDone = $false     # the last JSON line was printed (success, failure, preview or help)
+$script:LastRun = ''          # the last raw command, for the backstop line
+$script:MONEY_STATE = 'none'  # what is at risk if the script dies here; connect raises it before client start
+$script:ExitExtra = $null     # cleanup a script adds (a scriptblock run on a non-zero end)
+$script:Inv = [Globalization.CultureInfo]::InvariantCulture
+try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false) }
+catch { [Console]::Error.WriteLine("note: console output encoding left as is ($($_.Exception.Message))") }
+
+# --- settings (env vars, as in the contract) ---
+$script:INSTANCE_SET = -not [string]::IsNullOrEmpty($env:INSTANCE)
+$script:INSTANCE = if ($INSTANCE_SET) { $env:INSTANCE } else { 'c1' }
+$script:NODE_RPC = if ($env:RPC_URL) { $env:RPC_URL } else { 'https://api.devnet.solana.com' }
+if ($env:RPC_URL) { $env:SENTINEL_DVPN_RPC_URL = $env:RPC_URL }   # the upstream CLI reads this one
+$script:PROTOCOLS = @('wireguard', 'amneziawg', 'openvpn', 'v2ray', 'xray', 'hysteria2')
+$script:PROTOCOL = if ($env:PROTOCOL) { $env:PROTOCOL } else { 'wireguard' }
+$script:DEVICE_KEY_NAME = 'operator'
+$script:SERVICE = 'sentinel-dvpnd$' + $INSTANCE
+$script:DAEMON_HOME = Join-Path $env:ProgramData "sentinel-dvpn\$INSTANCE"
+$script:DAEMON_LOG = Join-Path $DAEMON_HOME 'daemon.log'
+$script:PIPE = "ProtectedPrefix\Administrators\sentinel-dvpn\$INSTANCE"
+$script:PF = if ($env:ProgramW6432) { $env:ProgramW6432 } else { $env:ProgramFiles }
+$script:KIT = if ($env:KIT_DIR) { $env:KIT_DIR } else { Join-Path $PF 'Agentic Privacy' }
+$script:KIT_BIN = Join-Path $KIT 'bin'
+$script:OWNER_KEY_DEFAULT = Join-Path $env:USERPROFILE '.sentinel-dvpn\keys\owner.json'
+$script:ROUTES = Join-Path $env:LOCALAPPDATA "sentinel-direct\routes-$INSTANCE"
+# the kit's bin folder is on the machine PATH after install, but not yet in a shell opened before it
+if ((Test-Path -LiteralPath $KIT_BIN) -and (($env:PATH -split ';') -notcontains $KIT_BIN)) { $env:PATH = "$env:PATH;$KIT_BIN" }
+
+# --- how to run a script again: "next" lines use the same PowerShell this one runs in ---
+$script:PSRUN = if ($PSVersionTable.PSEdition -eq 'Core') { 'pwsh -NoProfile -ExecutionPolicy Bypass -File' } else { 'powershell -NoProfile -ExecutionPolicy Bypass -File' }
+function D([string]$name, [string]$rest = '') {   # D connect '--yes' -> "powershell ... -File direct\connect.ps1 --yes"
+  $c = "$PSRUN direct\$name.ps1"; if ($rest) { $c = "$c $rest" }; return $c
+}
+function Q([string]$s) { return "'" + ($s -replace "'", "''") + "'" }   # a PowerShell single-quoted literal
+function Unset([string]$var) { return "Remove-Item Env:\$var -ErrorAction Ignore" }
+function SetEnv([string]$var, [string]$val) { return ('$env:' + $var + '=' + (Q $val)) }
+function Then([string]$a, [string]$b) { return ($a + '; if ($?) { ' + $b + ' }') }   # b only if a succeeded
+
+$script:SCRIPT_NAME = [System.IO.Path]::GetFileNameWithoutExtension($ScriptFile)
+$script:CMD_BASE = D $SCRIPT_NAME
+$cmdArgs = @($ScriptArgs | ForEach-Object { if ("$_" -match '^[A-Za-z0-9._=/:-]+$') { "$_" } else { Q "$_" } })
+$script:CMD = (@($CMD_BASE) + $cmdArgs) -join ' '
+if ($env:NODE) { $script:CMD = (SetEnv NODE $env:NODE) + '; ' + $CMD }
+
+# carry <next>: when you set INSTANCE, a next that runs a direct\ script keeps it
+function Get-Carry([string]$n) {
+  if (-not $INSTANCE_SET -or -not $n -or $n -notmatch 'direct\\' -or $n -match 'env:INSTANCE') { return $n }
+  return (SetEnv INSTANCE $INSTANCE) + '; ' + $n
+}
+
+# --- output ---
+function Write-Note([string]$m) { [Console]::Error.WriteLine($m) }
+function Write-Cmd([string]$c) { [Console]::Error.WriteLine("+ $c"); $script:LastRun = $c }
+function ConvertTo-JLine($o) { return ($o | ConvertTo-Json -Compress -Depth 12) }
+function Out-Line($o) {
+  [Console]::Out.WriteLine((ConvertTo-JLine $o)); [Console]::Out.Flush(); $script:LineDone = $true
+}
+function Get-MoneyNote([string]$cls) {
+  switch ($cls) {
+    'none' { return 'Nothing was paid.' }
+    'open' { return "A deposit may be open: sentinel-dvpn channel search --owner <owner> lists it; $(D refund '--yes') closes it." }
+    'unclear' { return 'It is not known whether a deposit was opened: sentinel-dvpn channel search --owner <owner> lists it.' }
+    'refund' { return "No new money was spent; the unused part of a deposit is still held: $(D refund '--yes') returns it." }
+  }
+  return 'Nothing was paid.'
+}
+# Fail <exit> <code> <message> <next> [money: none|open|unclear|refund] [moneyNote]
+function Fail([int]$x, [string]$code, [string]$msg, [string]$next, [string]$money = 'none', [string]$note = '') {
+  if (-not $note) { $note = Get-MoneyNote $money }
+  Write-Note "error: $msg"
+  if ($x -ne 0 -and $ExitExtra) { & $ExitExtra }
+  Out-Line ([ordered]@{ ok = $false; step = $STEP; code = $code; money = $money; moneyNote = $note; error = (Get-Squash $msg 900); next = (Get-Carry $next) })
+  exit $x
+}
+# Summary <step> <next> [ordered extra fields]: the success line, exit 0 by the caller
+function Out-Summary([string]$step, [string]$next, $extra = $null) {
+  $o = [ordered]@{ ok = $true; step = $step; next = (Get-Carry $next) }
+  if ($extra) { foreach ($k in $extra.Keys) { $o[$k] = $extra[$k] } }
+  Out-Line $o
+}
+# squash <error text>: the whole error on one line (a multi-line RPC error keeps its "Code: 429")
+function Get-Squash([string]$t, [int]$max = 600) {
+  $s = ($t -replace '(?m)^error: ', '' -replace '[\r\n\t]+', ' ' -replace ' {2,}', ' ').Trim()
+  if ($s.Length -gt $max) { $s = $s.Substring(0, $max) }
+  return $s
+}
+
+# --- the body runner: the backstop line when a script stops without one ---
+function Invoke-Direct([scriptblock]$body) {
+  $ok = $false
+  try {
+    & $body
+    $ok = $true
+  } catch {
+    $e = $_
+    Write-Note "unexpected error: $($e.Exception.Message) at $($e.InvocationInfo.PositionMessage)"
+    if ($ExitExtra) { & $ExitExtra }
+    $nx = if ($MONEY_STATE -eq 'none') { "Select-String -Path docs\DIRECT-REFERENCE.md -Pattern 'If something fails' -Context 0,14" } else { D refund }
+    Out-Line ([ordered]@{ ok = $false; step = $STEP; code = 'unknown'; money = $MONEY_STATE; moneyNote = (Get-MoneyNote $MONEY_STATE)
+        error = (Get-Squash "stopped at: $(if ($LastRun) { $LastRun } else { 'start' }): $($e.Exception.Message)"); next = (Get-Carry $nx) })
+    exit 1
+  } finally {
+    if (-not $LineDone) {   # Ctrl+C (PowerShell runs finally on a stop): coded interrupted, next = the same command
+      Out-Line ([ordered]@{ ok = $false; step = $STEP; code = 'interrupted'; money = $MONEY_STATE; moneyNote = (Get-MoneyNote $MONEY_STATE)
+          error = "stopped during: $(if ($LastRun) { $LastRun } else { 'start' })"; next = (Get-Carry $CMD) })
+    }
+  }
+}
+
+# --- running programs: separate stdout and stderr, Windows argument quoting, shims on PATH win ---
+function ConvertTo-ArgString([string]$a) {
+  if ($a -ne '' -and $a -notmatch '[\s"]') { return $a }
+  $sb = New-Object System.Text.StringBuilder; [void]$sb.Append('"'); $bs = 0
+  foreach ($ch in $a.ToCharArray()) {
+    if ($ch -eq '\') { $bs++; continue }
+    if ($ch -eq '"') { [void]$sb.Append('\' * (2 * $bs + 1)).Append('"') } else { [void]$sb.Append('\' * $bs).Append($ch) }
+    $bs = 0
+  }
+  [void]$sb.Append('\' * (2 * $bs)).Append('"')
+  return $sb.ToString()
+}
+function Format-Cmd([string]$exe, [string[]]$argv) { return ((@($exe) + @($argv | ForEach-Object { ConvertTo-ArgString $_ })) -join ' ') }
+function Resolve-Tool([string]$name) {
+  $c = Get-Command -Name $name -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+  if ($c) { return $c.Source }
+  return $null
+}
+# Invoke-Native <exe> <args>: @{ code; out; err }. Never throws on a non-zero exit.
+function Invoke-Native([string]$exe, [string[]]$argv = @()) {
+  $path = Resolve-Tool $exe
+  if (-not $path) { return @{ code = 9009; out = ''; err = "$exe not found on PATH" } }
+  $psi = New-Object System.Diagnostics.ProcessStartInfo
+  $line = ($argv | ForEach-Object { ConvertTo-ArgString $_ }) -join ' '
+  if ($path -match '\.(cmd|bat)$') { $psi.FileName = "$env:SystemRoot\System32\cmd.exe"; $psi.Arguments = '/d /s /c "' + (ConvertTo-ArgString $path) + ' ' + $line + '"' }
+  else { $psi.FileName = $path; $psi.Arguments = $line }
+  $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+  $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true; $psi.RedirectStandardInput = $true
+  $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8; $psi.StandardErrorEncoding = [System.Text.Encoding]::UTF8
+  $p = [System.Diagnostics.Process]::Start($psi)
+  $p.StandardInput.Close()
+  $errTask = $p.StandardError.ReadToEndAsync()
+  $out = $p.StandardOutput.ReadToEnd()
+  $p.WaitForExit()
+  return @{ code = $p.ExitCode; out = $out.TrimEnd(); err = $errTask.Result.TrimEnd() }
+}
+function Write-Err([string]$t) { if ($t) { [Console]::Error.WriteLine($t) } }
+
+# Invoke-Run <exe> <args>: print, run, echo its stderr; returns @{ code; out; err }
+function Invoke-Run([string]$exe, [string[]]$argv = @()) {
+  Write-Cmd (Format-Cmd $exe $argv)
+  $r = Invoke-Native $exe $argv
+  Write-Err $r.err
+  return $r
+}
+# Invoke-Step <exit> <code> <next> <money> <exe> <args>: a guarded run; on failure the JSON line names the code,
+# the command, its last stderr lines and the next command. Its stdout goes to stderr (a log, not a value).
+function Invoke-Step([int]$x, [string]$code, [string]$next, [string]$money, [string]$exe, [string[]]$argv = @()) {
+  $r = Invoke-Run $exe $argv
+  Write-Err $r.out
+  if ($r.code -ne 0) {
+    $tail = (@(($r.err + "`n" + $r.out).Trim() -split "`r?`n") | Select-Object -Last 3) -join ' '
+    Fail $x $code "$(Format-Cmd $exe $argv) failed (exit $($r.code)): $(Get-Squash $tail)" $next $money
+  }
+}
+function Test-RpcBusy([string]$t) { return ($t -match '429|Too Many Requests|too many requests|rate limit') }
+# Invoke-Try <money if it fails in an unknown way> <exe> <args>: stdout on success; a failure is classified.
+# A 429 on a call that cannot have paid anything (money none) is retried once after 30 s.
+function Invoke-Try([string]$m, [string]$exe, [string[]]$argv = @()) {
+  $n = 0
+  while ($true) {
+    $r = Invoke-Run $exe $argv
+    if ($r.code -eq 0) { return $r.out }
+    if ($m -eq 'none' -and $n -eq 0 -and (Test-RpcBusy $r.err)) {
+      $n = 1; Write-Note 'RPC busy (429): retrying once in 30 s'; Start-Sleep -Seconds 30; continue
+    }
+    $t = if ($r.err) { $r.err } else { "$(Format-Cmd $exe $argv) failed (exit $($r.code))" }
+    Invoke-Classify (Get-Squash $t) $m
+  }
+}
+# Invoke-TryRaw <exe> <args>: run once; @{ ok; out; err } (no classify)
+function Invoke-TryRaw([string]$exe, [string[]]$argv = @()) {
+  $r = Invoke-Run $exe $argv
+  return @{ ok = ($r.code -eq 0); out = $r.out; err = $(if ($r.err) { $r.err } else { "exit $($r.code)" }) }
+}
+# Read-Json <text> <what>: the parsed object, or a coded failure (never a silent null)
+function Read-Json([string]$t, [string]$what, [string]$money = 'none') {
+  try { return ($t | ConvertFrom-Json) }
+  catch { Fail $E_OTHER unknown "$what answered something that is not JSON: $(Get-Squash $t 200) ($($_.Exception.Message))" $CMD $money }
+}
+
+# --- classify: upstream error -> code / exit / money / next (the table in docs/DIRECT-REFERENCE.md) ---
+# A program error or a failed simulation is all-or-nothing: no tDVPN moved, so money = none.
+# A daemon / network / unknown error after the command may have reached the chain keeps $m.
+function Invoke-Classify([string]$t, [string]$m = 'none') {
+  $check = D refund
+  if ($t -cmatch 'InvalidAccountForFee') { Fail $E_OTHER device-sol $t (Then (D fund-device '--sol 0.02 --yes') $CMD) none }
+  if ($t -cmatch 'insufficient lamports|insufficient funds') { Fail $E_OPERATOR not-funded $t (D fund-request) none }
+  if ($t -cmatch '6024|AmountExceedsAllowance') { Fail $E_OPERATOR spending-limit $t (Get-RaiseCapCmd) none }
+  if ($t -cmatch '6045|GrantExpired|6046|PermissionNotGranted|6047|GrantTargetMismatch|6000|Unauthorized') {
+    Fail $E_OTHER device-permission $t (Then (D refund '--revoke --yes') (D connect '--yes')) none }
+  if ($t -cmatch '6001|OperationPaused') { Fail $E_OTHER service-down $t 'sentinel-dvpn program status' none }
+  if ($t -cmatch '6015|NodeNotListed|6042|NodeReopened') { Fail $E_OTHER node-gone $t ((Unset NODE) + '; ' + (D connect)) none }
+  if ($t -cmatch '6016|NodeNotLive') { Fail $E_OTHER node-stale $t ((Unset NODE) + '; ' + (D connect)) none }
+  if ($t -cmatch '6017|NodePriceChanged') { Fail $E_OTHER price-changed $t $CMD none }
+  if ($t -cmatch '6035|GraceNotElapsed') { Fail $E_OTHER close-wait $t (D refund) refund }
+  if ($t -cmatch '6033|ChannelNotClosing') { Fail $E_OTHER not-closing $t (D refund '--yes') refund }
+  if ($t -cmatch '6032|ChannelNotOpen') { Fail $E_OTHER deposit-unusable $t (D connect '--yes') refund }
+  if ($t -cmatch '6023|BalanceZero') { Fail $E_OTHER nothing-to-withdraw $t (D refund) refund }
+  if ($t -cmatch 'escrow below node minimum') { Fail $E_USAGE escrow-below-minimum $t ((Unset ESCROW) + '; ' + (D connect)) none }
+  if ($t -cmatch 'a session is already active') { Fail $E_OTHER session-active $t (D status) none }
+  if ($t -cmatch 'no active session') { Fail $E_OTHER no-session $t "sentinel-dvpn client sessions --instance $INSTANCE" none }
+  if ($t -cmatch 'accepts .* arg|unknown flag|unknown command|is required|required flag') { Fail $E_USAGE usage $t "$CMD_BASE --help" none }
+  if ($t -cmatch 'ConstraintSeeds|2006|ConstraintAddress|2012') {
+    Fail $E_OTHER wrong-account $t "Select-String -Path docs\DIRECT-REFERENCE.md -Pattern 'wrong-account' -Context 0,1" none }
+  if ($t -cmatch 'pipe|code = Unavailable|calling daemon|daemon unavailable') {
+    if ($m -eq 'none') { Fail $E_OTHER daemon-unavailable $t (Then "sc.exe start '$SERVICE'" $CMD) none }
+    Fail $E_OTHER daemon-unavailable $t $check $m
+  }
+  if (Test-RpcBusy $t) {
+    if ($m -eq 'none') { Fail $E_NETWORK rpc-busy $t ('Start-Sleep -Seconds 30; ' + $CMD) none }
+    Fail $E_OTHER rpc-busy $t $check $m
+  }
+  if ($t -cmatch 'timeout|deadline exceeded|DeadlineExceeded|no such host|dial tcp|connection refused|EOF|actively refused') {
+    if ($m -eq 'none') { Fail $E_NETWORK rpc-unavailable $t ('Start-Sleep -Seconds 60; ' + $CMD) none }
+    Fail $E_OTHER rpc-unavailable $t $check $m
+  }
+  if ($t -cmatch 'fetching node|node not found') { Fail $E_OTHER node-gone $t ((Unset NODE) + '; ' + (D connect)) none }
+  if ($m -eq 'none') { Fail $E_OTHER unknown $t "Select-String -Path docs\DIRECT-REFERENCE.md -Pattern 'If something fails' -Context 0,14" none }
+  Fail $E_OTHER unknown $t $check $m
+}
+# the exact owner commands that raise the grant cap to ALLOWANCE (default 5 tDVPN more)
+function Get-RaiseCapCmd {
+  $left = 0L; if ($script:LEFT) { $left = [long]$script:LEFT }
+  $add = 5000000L; if ($env:ALLOWANCE) { $add = [long]$env:ALLOWANCE }
+  $new = $left + $add
+  if ($script:GRANT) {
+    return (Then (Then "sentinel-dvpn grant update-grant --grant $GRANT --allowance $new" "sentinel-dvpn wallet approve-delegate --amount-base-units $new") $CMD)
+  }
+  return (Then (D refund '--revoke --yes') (D connect '--yes'))
+}
+
+# need <tool>: tool-missing (exit 3) whose next installs it
+function Assert-Tool([string]$name) {
+  if (Resolve-Tool $name) { return }
+  $nx = if ($name -in 'sentinel-dvpn', 'sentinel-dvpnd') { D install } else { "winget install --id cURL.cURL -e" }
+  Fail $E_USAGE tool-missing "$name not found on PATH" $nx none
+}
+function Test-Admin {
+  $id = [Security.Principal.WindowsIdentity]::GetCurrent()
+  return (New-Object Security.Principal.WindowsPrincipal($id)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+}
+# Assert-Admin: needs-root (exit 3): the daemon pipe, the device key and route changes are admin-only on Windows
+function Assert-Admin {
+  if (Test-Admin) { return }
+  $full = Join-Path $HERE "$SCRIPT_NAME.ps1"
+  $argList = (@('-NoExit', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $full) + @($ScriptArgs) | ForEach-Object { Q "$_" }) -join ','
+  Fail $E_USAGE needs-root "run this from an administrator PowerShell (the daemon pipe, the device key and routes are admin-only)" `
+    "Start-Process powershell -Verb RunAs -ArgumentList $argList" none
+}
+
+# INSTANCE goes into paths, the service name and every next: letters, digits, - and _ only
+if ($INSTANCE -notmatch '^[A-Za-z0-9_-]+$') {
+  $script:INSTANCE_SET = $false
+  Fail $E_USAGE usage "INSTANCE must be letters, digits, - or _ (got $INSTANCE)" ((Unset INSTANCE) + '; ' + $CMD) none
+}
+
+# --help / -h on any script: print its header comment, then one JSON line whose next is the preview to run
+foreach ($a in @($ScriptArgs)) {
+  if ("$a" -eq '--help' -or "$a" -eq '-h') {
+    foreach ($l in [System.IO.File]::ReadAllLines($ScriptFile) | Select-Object -Skip 1) {
+      if ($l -notmatch '^#') { break }
+      [Console]::Out.WriteLine(($l -replace '^# ?', ''))
+    }
+    $hn = switch ($SCRIPT_NAME) { 'install' { D install } 'close-all' { D refund } default { $CMD_BASE } }
+    Out-Line ([ordered]@{ ok = $true; step = 'help'; next = (Get-Carry $hn) })
+    exit 0
+  }
+}
+
+# --- Windows only (pwsh on Linux or macOS: use the .sh scripts); --help above still works there ---
+if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT -or $env:FX_OS) {
+  Fail $E_OTHER unsupported-os "this host is not Windows: direct\*.ps1 are the Windows scripts; nothing was run" "sh direct/$SCRIPT_NAME.sh" none
+}
+
+# PROTOCOL drives node search --service <PROTOCOL>; anything else is usage
+if ($PROTOCOLS -notcontains $PROTOCOL) {
+  Fail $E_USAGE usage "PROTOCOL must be one of $($PROTOCOLS -join ', ') (got $PROTOCOL)" ((Unset PROTOCOL) + '; ' + $CMD) none
+}
+
+# --- confirm gate: anything that signs previews first ---
+$script:YES = ($env:YES -eq '1')
+$script:ARG = @{}
+# Read-Args <bool flags> <value flags>: --yes/-y, the script's own flags ("--revoke", "--sol --to"); a value flag
+# takes "--sol 0.02" or "--sol=0.02" and sets $ARG['sol']. Anything else: usage (exit 3)
+function Read-Args([string[]]$bools = @(), [string[]]$vals = @()) {
+  $want = ''
+  foreach ($a in @($ScriptArgs)) {
+    $a = "$a"
+    if ($want) {
+      if ($a.StartsWith('-')) { Fail $E_USAGE usage "$want needs a value" "$CMD_BASE --help" none }
+      $ARG[$want.Substring(2)] = $a; $want = ''; continue
+    }
+    if ($a -eq '--yes' -or $a -eq '-y') { $script:YES = $true; continue }
+    if ($a -match '^(--[^=]+)=(.*)$') {
+      $f = $Matches[1]; $v = $Matches[2]
+      if ($vals -notcontains $f) { Fail $E_USAGE usage "unknown option $f" "$CMD_BASE --help" none }
+      if (-not $v) { Fail $E_USAGE usage "$f needs a value" "$CMD_BASE --help" none }
+      $ARG[$f.Substring(2)] = $v; continue
+    }
+    if ($vals -contains $a) { $want = $a; continue }
+    if ($bools -contains $a) { $ARG[$a.Substring(2)] = $true; continue }
+    Fail $E_USAGE usage "unknown option or argument: $a" "$CMD_BASE --help" none
+  }
+  if ($want) { Fail $E_USAGE usage "$want needs a value" "$CMD_BASE --help" none }
+}
+
+# --- who gets paid: every preview lists it ---
+$script:RENT_GRANT = 1671320L; $script:RENT_CHANNEL = 2169160L; $script:RENT_USER = 1244600L   # measured on devnet 2026-11-20
+$script:PROGRAM_ID = if ($env:PROGRAM_ID) { $env:PROGRAM_ID } else { 'J52dyXW3a6mkatvrQct3fo6dA9vqUtcsdBt5gGqrTBXs' }
+$script:MINT = if ($env:MINT) { $env:MINT } else { 'Hen2LVP6KooGaXEvdSyCHWghsEY4gLLn7wix8z6zHFSa' }
+$script:PAYEES = New-Object System.Collections.ArrayList
+$script:FEE_TX = 0; $script:RENT = 0L; $script:FEE_NOTE = ''
+# Add-Payee <role> <to> <tDVPN base units> <lamports> <comes back: yes|no|unspent-part|yours> <payer: owner|device|program>
+function Add-Payee([string]$role, [string]$to, [long]$units, [long]$lamports, [string]$back, [string]$payer) {
+  [void]$PAYEES.Add([ordered]@{ role = $role; to = $to; payer = $payer; baseUnits = $units; tdvpn = (Format-Tdvpn $units); lamports = $lamports; comesBack = $back })
+  if ($role -eq 'rent') { $script:RENT += $lamports }
+}
+function Add-FeeTx([int]$n) { $script:FEE_TX += $n }
+# Confirm <what> <command to repeat>: the preview line (exit 2) with what, payees, fee and rent
+function Confirm([string]$what, [string]$again) {
+  if ($YES) { return }
+  $o = [ordered]@{ ok = $false; needsConfirm = $true; step = $STEP; what = $what; payees = @($PAYEES); feeLamports = [long]($FEE_TX * 5000)
+    feeSource = "fixed: 5000 lamports per signature, $FEE_TX transaction(s) with one signature each$(if ($FEE_NOTE) { "; $FEE_NOTE" })"
+    rentLamports = $RENT; rentSource = "measured on devnet 2026-11-20: grant $RENT_GRANT, channel $RENT_CHANNEL, user account $RENT_USER lamports" }
+  $km = Get-KeyModeProblem
+  if ($km) { $o['warnings'] = @("$km; --yes refuses (insecure-key) until then") }
+  $o['next'] = (Get-Carry "$again --yes")
+  Out-Line $o
+  exit $E_CONFIRM
+}
+
+# --- market numbers: read from the live node list, never fixed ---
+$script:FALLBACK_PRICE = 50000000L
+$script:UNITS = if ($env:UNITS) { $env:UNITS } else { '1' }
+function Get-Price($n) {   # $null when a node has no numeric price (never 0: [long]$null is 0)
+  $v = $n.value.channel_price_per_gb
+  if ($null -eq $v -or "$v" -notmatch '^[0-9]+$') { return $null }
+  return [long]$v
+}
+# Get-Market <nodes>: P50, P75 (prices above 10 x p50 dropped), NMATCH; fewer than 3: P75 = FALLBACK_PRICE
+function Get-Market($nodes) {
+  $prices = @(@($nodes) | ForEach-Object { Get-Price $_ } | Where-Object { $null -ne $_ } | Sort-Object)
+  $p50 = 0L; if ($prices.Count) { $p50 = [long]$prices[[Math]::Floor(($prices.Count - 1) / 2)] }
+  $k = @($prices | Where-Object { $_ -le 10 * $p50 })
+  $p75 = 0L; if ($k.Count) { $p75 = [long]$k[[Math]::Ceiling($k.Count * 0.75) - 1] }
+  if ($k.Count -lt 3) { $p75 = $FALLBACK_PRICE }
+  return @{ P50 = $p50; P75 = $p75; N = $k.Count }
+}
+# the cheapest node priced at or below the cap: @{ address; price } or $null
+function Get-CheapestUnder($nodes, [long]$cap) {
+  $n = @(@($nodes) | Where-Object { $null -ne (Get-Price $_) -and (Get-Price $_) -le $cap } | Sort-Object { Get-Price $_ } | Select-Object -First 1)
+  if (-not $n.Count) { return $null }
+  return @{ address = [string]$n[0].address; price = (Get-Price $n[0]) }
+}
+function Format-Tdvpn([long]$b) { return ([decimal]$b / 1000000).ToString('0.######', $Inv) }
+function ConvertTo-BaseUnits([string]$t) { return [long][Math]::Round([decimal]::Parse($t, $Inv) * 1000000) }
+function Format-Sol([long]$l) { return ([decimal]$l / 1000000000).ToString('0.000000000', $Inv) }
+
+# --- keys ---
+function Get-OwnerKeyFile { if ($env:OWNER_KEYFILE) { return $env:OWNER_KEYFILE } return $OWNER_KEY_DEFAULT }
+# Get-KeyModeProblem: empty, or one sentence when the owner key file is readable by another account
+# (the Windows twin of "mode other than 600/400": an Allow ACE with read rights for anyone but you, SYSTEM, Administrators)
+function Get-KeyModeProblem([string]$f = (Get-OwnerKeyFile)) {
+  if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { return '' }
+  $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+  $ok = @($me, 'S-1-5-18', 'S-1-5-32-544', 'S-1-3-0')
+  $acl = Get-Acl -LiteralPath $f
+  $who = @()
+  foreach ($r in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+    if ($r.AccessControlType -ne 'Allow') { continue }
+    $mask = [long]$r.FileSystemRights
+    if (($mask -band 0x1) -eq 0 -and ($mask -band 0x80000000L) -eq 0 -and ($mask -band 0x10000000L) -eq 0) { continue }
+    if ($ok -notcontains $r.IdentityReference.Value) { $who += $r.IdentityReference.Value }
+  }
+  if (-not $who.Count) { return '' }
+  return "owner key $f is readable by $(($who | Select-Object -Unique) -join ', ') (a plain secret key); fix: $(Get-KeyFixCmd $f)"
+}
+function Get-KeyFixCmd([string]$f) {
+  $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+  return "icacls $(Q $f) /inheritance:r /grant:r '*${me}:F' '*S-1-5-18:F' '*S-1-5-32-544:F'"
+}
+# Get-OwnerAddress: KEYFILE / OWNER_KEYFILE naming no file -> keyfile-missing; no key -> no-wallet;
+# a key file others can read: a warning (the preview carries it); with --yes: insecure-key (exit 5)
+function Get-OwnerAddress {
+  foreach ($kv in 'OWNER_KEYFILE', 'KEYFILE') {
+    $kp = [Environment]::GetEnvironmentVariable($kv)
+    if ($kp -and -not (Test-Path -LiteralPath $kp -PathType Leaf)) {
+      Fail $E_OPERATOR keyfile-missing "$kv=$kp is not a file; nothing was read or signed, and the default owner key is not used in its place" `
+        "Get-ChildItem $(Q (Split-Path -Parent $kp))" none
+    }
+  }
+  $km = Get-KeyModeProblem
+  if ($km) {
+    Write-Note "warning: $km"
+    if ($YES) { Fail $E_SAFETY insecure-key "$km. Refused before anything was signed" ((Get-KeyFixCmd (Get-OwnerKeyFile)) + '; ' + $CMD) none }
+  }
+  $a = ''
+  $r = Invoke-Native sentinel-dvpn @('key', 'show', 'owner')
+  if ($r.code -eq 0) { try { $a = [string]($r.out | ConvertFrom-Json).public_key } catch { Write-Note "key show owner: not JSON: $($_.Exception.Message)" } }
+  if (-not $a) {
+    Fail $E_OPERATOR no-wallet "no owner key ($(Get-OwnerKeyFile)). Have a funded key file? next imports it (only you may read it; put its path in KEYFILE). No key at all: install.ps1 makes a new one" `
+      ((SetEnv KEYFILE 'C:\path\to\your-key.json') + '; ' + (D install)) none
+  }
+  return $a
+}
+# Get-DeviceAddress: the daemon's device key; missing -> no-device (install did not finish)
+function Get-DeviceAddress {
+  $a = ''
+  $r = Invoke-Native sentinel-dvpnd @('key', 'show', $DEVICE_KEY_NAME, '--instance', $INSTANCE)
+  if ($r.code -eq 0) { try { $a = [string]($r.out | ConvertFrom-Json).public_key } catch { Write-Note "key show $DEVICE_KEY_NAME`: not JSON: $($_.Exception.Message)" } }
+  if (-not $a) { Fail $E_OTHER no-device "no device key in instance $INSTANCE (sentinel-dvpnd key show $DEVICE_KEY_NAME failed: $(Get-Squash $r.err 200))" (D install) none }
+  return $a
+}
+
+# --- the daemon: a Windows service; the CLI reaches it over a named pipe (admin, or the sentinel-dvpn group) ---
+function Test-Pipe {
+  try { return (@([System.IO.Directory]::GetFiles('\\.\pipe\') | Where-Object { $_ -like "*$PIPE" }).Count -gt 0) }
+  catch { Write-Note "pipe list unreadable ($($_.Exception.Message)); trusting the service state"; return $true }
+}
+function Test-DaemonRunning {
+  $s = Get-Service -Name $SERVICE -ErrorAction SilentlyContinue
+  return ($s -and $s.Status -eq 'Running' -and (Test-Pipe))
+}
+function Invoke-Dclient([string]$m, [string[]]$argv) { return (Invoke-Try $m sentinel-dvpn (@('client') + $argv)) }
+function Get-DaemonLogTail([int]$n = 20) {
+  if (Test-Path -LiteralPath $DAEMON_LOG) { return ((Get-Content -LiteralPath $DAEMON_LOG -Tail $n) -join "`n") }
+  return ''
+}
+# Start-Daemon: start the service (after the grant) and wait up to DAEMON_WAIT (30) s for its pipe.
+# Not up: the log says why; a 429 there is rpc-busy (exit 6), anything else daemon-unavailable.
+function Start-Daemon([string]$note = '') {
+  if (Test-DaemonRunning) { return }
+  $wait = 30; if ($env:DAEMON_WAIT) { $wait = [int]$env:DAEMON_WAIT }
+  $r = Invoke-Run sc.exe @('start', $SERVICE)
+  Write-Err $r.out
+  $started = ($r.code -eq 0 -or $r.out -match '1056')   # 1056: already running
+  if (-not $started) { Write-Note "service start failed (exit $($r.code)): waiting up to $wait s for the recovery restart" }
+  for ($i = 0; $i -lt $wait; $i++) { if (Test-DaemonRunning) { return }; Start-Sleep -Seconds 1 }
+  $logTail = Get-DaemonLogTail
+  $logCmd = "Get-Content $(Q $DAEMON_LOG) -Tail 20"
+  if (Test-RpcBusy $logTail) { Fail $E_NETWORK rpc-busy "the daemon could not start: the public RPC is rate-limiting (429): $logCmd" ('Start-Sleep -Seconds 30; ' + $CMD) none $note }
+  if (-not $started) { Fail $E_OTHER daemon-unavailable "the daemon did not start: $(Get-Squash ($r.out + ' ' + $logTail) 400)" $logCmd none $note }
+  Fail $E_OTHER daemon-unavailable "the daemon service runs but its pipe \\.\pipe\$PIPE did not appear" $logCmd none $note
+}
+function Get-ActiveSession([string]$m = 'none') {
+  if (-not (Test-DaemonRunning)) { return $null }
+  $j = Read-Json (Invoke-Dclient $m @('sessions', '--instance', $INSTANCE)) 'client sessions' $m
+  return (@($j.sessions) | Where-Object { $_ -and $_.status -eq 'active' } | Select-Object -First 1)
+}
+
+# --- network ---
+# Get-PublicIp [seconds] [socks host:port]: this box's public IPv4, or "unknown" (an error page is never an address)
+function Get-PublicIp([int]$sec = 10, [string]$socks = '') {
+  $url = if ($env:IPIFY_URL) { $env:IPIFY_URL } else { 'https://api.ipify.org' }
+  $argv = @('-s', '-4', '-m', "$sec")
+  if ($socks) { $argv += @('--socks5-hostname', $socks) }
+  $r = Invoke-Native curl ($argv + @($url))
+  $ip = "$($r.out)".Trim()
+  if ($ip -match '^([0-9]{1,3}\.){3}[0-9]{1,3}$') { return $ip }
+  return 'unknown'
+}
+# Invoke-SolRpc <json>: one JSON-RPC call to NODE_RPC, the parsed reply or $null (the caller codes the failure)
+function Invoke-SolRpc([string]$body) {
+  $f = [System.IO.Path]::GetTempFileName()
+  try {
+    [System.IO.File]::WriteAllText($f, $body, (New-Object System.Text.UTF8Encoding($false)))
+    $r = Invoke-Native curl @('-s', '-m', '20', $NODE_RPC, '-H', 'content-type: application/json', '--data-binary', "@$f")
+  } finally { Remove-Item -LiteralPath $f -Force }
+  if ($r.code -ne 0 -or -not $r.out) { Write-Note "RPC ${NODE_RPC}: curl exit $($r.code) $(Get-Squash $r.err 200)"; return $null }
+  try { return ($r.out | ConvertFrom-Json) } catch { Write-Note "RPC $NODE_RPC answered non-JSON: $(Get-Squash $r.out 200)"; return $null }
+}
+function Get-Rpc([string]$method, [string]$params = '[]') { return (Invoke-SolRpc "{`"jsonrpc`":`"2.0`",`"id`":1,`"method`":`"$method`",`"params`":$params}") }
+function Get-Lamports([string]$addr) {
+  $j = Get-Rpc getBalance "[`"$addr`",{`"commitment`":`"confirmed`"}]"
+  if ($j -and $null -ne $j.result) { return [long]$j.result.value }
+  return $null
+}
+# Get-ChainNow: the chain's clock (block time of the latest confirmed slot); the local clock if the RPC has none
+function Get-ChainNow {
+  $s = Get-Rpc getSlot '[{"commitment":"confirmed"}]'
+  if ($s -and $s.result) {
+    $t = Get-Rpc getBlockTime "[$($s.result)]"
+    if ($t -and $t.result) { return [long]$t.result }
+  }
+  return [long][DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+}
+
+# --- own signer: build, check (W30), sign (soltx.ps1) and send one transaction; no Solana CLI, no app ---
+# Send-SolTx <keyfile> <signer> <money if it fails after sending> <describe> <kind> <args...>
+# Sets $TX_SIG once confirmed; any failure ends the script coded.
+$script:PREVIEW_CHECK = $false
+function Send-SolTx([string]$keyFile, [string]$from, [string]$money, [string]$what, [string]$kind, [string[]]$rest) {
+  $bh = Get-Rpc getLatestBlockhash '[{"commitment":"confirmed"}]'
+  $bhv = if ($bh -and $bh.result) { [string]$bh.result.value.blockhash } else { '' }
+  if (-not $bhv) { Fail $E_NETWORK rpc-unavailable "cannot read a recent blockhash from $NODE_RPC" ('Start-Sleep -Seconds 60; ' + $CMD) none }
+  try {
+    $k = Read-KeyFile $keyFile
+    $seed = [byte[]]$k[0..31]; $pub = [byte[]]$k[32..63]
+    if ((ConvertTo-Base58 $pub) -ne $from) { throw "key file public key does not match $from" }
+    $msg = New-SolMessage $from $bhv (Get-SolIxs $from $kind $rest)
+  } catch { Fail $E_OTHER unknown "could not build: $what ($($_.Exception.Message))" 'sentinel-dvpn key show owner' none }
+  if ($env:FX_TAMPER -eq '1') { $msg[$msg.Length - 8] = $msg[$msg.Length - 8] -bxor 1 }   # faults.ps1 only: the W30 check must catch it
+  # W30: decode the message from its bytes and compare it with the intended send before anything is signed
+  $chk = Test-SolMessage $msg $from $kind $rest
+  if (-not $chk.ok) { Fail $E_SAFETY tx-mismatch "the built transaction differs from the intended send ($what): $($chk.text); nothing was signed or sent" $CMD none }
+  if ($PREVIEW_CHECK -and $kind -eq 'sol') {
+    $hit = @($PAYEES | Where-Object { $_.role -eq 'transfer' -and $_.to -eq $rest[0] -and $_.lamports -eq [long]$rest[1] })
+    if (-not $hit.Count) { Fail $E_SAFETY tx-mismatch "the built transfer ($($rest[1]) lamports to $($rest[0])) is not a payee the preview showed; nothing was signed or sent" $CMD none }
+  }
+  Write-Note $chk.text
+  if (-not (Test-Ed25519)) { Fail $E_OTHER unknown 'the PowerShell ed25519 signer failed its RFC 8032 self-check on this host; not signing' "$PSRUN direct\soltx.ps1 selfcheck" none }
+  if ((ConvertTo-Hex (Get-Ed25519Public $seed)) -ne (ConvertTo-Hex $pub)) { Fail $E_OTHER unknown 'the key file seed derives a different public key; not signing' 'sentinel-dvpn key show owner' none }
+  $sig = Invoke-Ed25519Sign $seed $msg
+  [Array]::Clear($seed, 0, $seed.Length); [Array]::Clear($k, 0, $k.Length)
+  $tx = [Convert]::ToBase64String((Join-Bytes ([byte[]]@(1)) $sig $msg))
+  Write-Note "+ sendTransaction ($what)"
+  $res = Get-Rpc sendTransaction "[`"$tx`",{`"encoding`":`"base64`",`"preflightCommitment`":`"confirmed`"}]"
+  $script:TX_SIG = if ($res -and $res.result) { [string]$res.result } else { '' }
+  if (-not $TX_SIG) {
+    $err = if ($res) { Get-Squash (ConvertTo-JLine $(if ($res.error) { $res.error } else { $res })) 300 } else { 'no answer' }
+    if (Test-RpcBusy $err) { Fail $E_NETWORK rpc-busy $err ('Start-Sleep -Seconds 30; ' + $CMD) none }
+    Fail $E_OTHER unknown "sendTransaction refused ($what): $err" $CMD none
+  }
+  for ($i = 0; $i -lt 30; $i++) {
+    $st = Get-Rpc getSignatureStatuses "[[`"$TX_SIG`"]]"
+    $cs = if ($st -and $st.result -and $st.result.value -and $st.result.value[0]) { [string]$st.result.value[0].confirmationStatus } else { '' }
+    if ($cs -in 'confirmed', 'finalized') { return }
+    Start-Sleep -Seconds 2
+  }
+  Fail $E_OTHER unknown "sent $TX_SIG ($what) but not confirmed within 60 s" (D fund-request) $money 'It is not known whether it landed: read the balances (fund-request.ps1) before you rerun.'
+}
+
+# --- protocol programs: where each one is after install.ps1 ---
+function Get-ProtocolProgram([string]$p) {
+  switch ($p) {
+    'wireguard' { return (Join-Path $PF 'WireGuard\wireguard.exe') }
+    'amneziawg' { return (Join-Path $PF 'AmneziaWG\amneziawg.exe') }
+    'openvpn' { return (Join-Path $PF 'OpenVPN\bin\openvpn.exe') }
+    'v2ray' { return (Join-Path $KIT_BIN 'v2ray\v2ray.exe') }
+    'xray' { return (Join-Path $KIT_BIN 'xray\xray.exe') }
+    'hysteria2' { return (Join-Path $KIT_BIN 'hysteria2\hysteria2.exe') }
+  }
+}
+# Assert-Protocol: protocol-missing (exit 3) when the program for PROTOCOL is not installed; next = install
+function Assert-Protocol([string]$p = $PROTOCOL) {
+  $exe = Get-ProtocolProgram $p
+  if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
+    Fail $E_USAGE protocol-missing "the $p program is not installed ($exe not found)" (D install) none
+  }
+}
+
+# --- routes: the node and the remote-session client stay outside the tunnel ---
+function Get-DefaultRoute {
+  $best = $null; $bestMetric = [int]::MaxValue
+  foreach ($r in @(Get-NetRoute -DestinationPrefix '0.0.0.0/0' -AddressFamily IPv4 -ErrorAction SilentlyContinue)) {
+    $if = Get-NetIPInterface -InterfaceIndex $r.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue
+    $ad = Get-NetAdapter -InterfaceIndex $r.ifIndex -ErrorAction SilentlyContinue
+    if ($ad -and $ad.Name -match '^(dvpn-|hy2-)') { continue }   # a tunnel's own default route
+    if ($r.NextHop -eq '0.0.0.0') { continue }
+    $m = $r.RouteMetric + $(if ($if) { $if.InterfaceMetric } else { 0 })
+    if ($m -lt $bestMetric) { $best = $r; $bestMetric = $m }
+  }
+  return $best
+}
+# Get-GuardIps: the IPv4 addresses of this box's remote sessions (SSH, RDP, WinRM), so a tunnel never cuts them
+function Get-GuardIps {
+  $ips = @()
+  if ($env:SSH_CONNECTION) { $ips += ($env:SSH_CONNECTION -split ' ')[0] }
+  foreach ($c in @(Get-NetTCPConnection -State Established -ErrorAction SilentlyContinue | Where-Object { $_.LocalPort -in 22, 3389, 5985, 5986 })) {
+    $ips += $c.RemoteAddress
+  }
+  return @($ips | Where-Object { $_ -match '^([0-9]{1,3}\.){3}[0-9]{1,3}$' -and $_ -notmatch '^127\.' } | Select-Object -Unique)
+}
+function Add-HostRoute([string]$ip, $gw) {
+  [void](Invoke-Native route.exe @('delete', $ip))   # replace: an old one may point elsewhere
+  $r = Invoke-Run route.exe @('add', $ip, 'mask', '255.255.255.255', $gw.NextHop, 'metric', '1', 'if', "$($gw.ifIndex)")
+  $seen = Get-NetRoute -DestinationPrefix "$ip/32" -AddressFamily IPv4 -ErrorAction SilentlyContinue
+  if (-not $seen) {
+    Fail $E_OTHER route-failed "route add $ip via $($gw.NextHop) did not take: $(Get-Squash ($r.out + ' ' + $r.err) 200)" (Then 'route print -4' $CMD) none
+  }
+}
+function Remove-HostRoutes {
+  if (-not (Test-Path -LiteralPath $ROUTES)) { return }
+  foreach ($ip in [System.IO.File]::ReadAllLines($ROUTES)) {
+    if (-not $ip) { continue }
+    $r = Invoke-Run route.exe @('delete', $ip)
+    if ($r.out -notmatch 'OK') { Write-Note "route $ip was already gone ($(Get-Squash $r.out 120))" }
+  }
+  Remove-Item -LiteralPath $ROUTES -Force
+}
+# Get-TunnelAdapter: the dvpnd tunnel adapter that is still up, or $null (names differ per protocol)
+function Get-TunnelAdapter {
+  return (@(Get-NetAdapter -IncludeHidden -ErrorAction SilentlyContinue | Where-Object { ($_.Name -like 'dvpn-*' -or $_.Name -eq 'hy2-client') -and $_.Status -eq 'Up' }) | Select-Object -First 1)
+}
