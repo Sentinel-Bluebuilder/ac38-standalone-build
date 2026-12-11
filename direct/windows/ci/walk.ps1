@@ -69,18 +69,18 @@ function Test-Egress([string]$label) {
 
 # Invoke-WalkStep <name> <signs> <script> [args] [env]: run one direct\ script in a child PowerShell, keep everything,
 # never stop the walk on a failure
-function Invoke-WalkStep([string]$Name, [bool]$Signs, [string]$Script, [string[]]$ScriptArgs = @(), [hashtable]$Env = @{}) {
+function Invoke-WalkStep([string]$Name, [bool]$Signs, [string]$ScriptName, [string[]]$ScriptArgs = @(), [hashtable]$Vars = @{}) {
   $script:N++
   $f = Join-Path $EV ('{0:d2}-{1}' -f $script:N, $Name)
-  $envText = (@($Env.GetEnumerator() | Where-Object { $_.Key -ne 'KEYFILE' } | ForEach-Object { "`$env:$($_.Key)='$($_.Value)'; " }) -join '')
-  if ($Env.ContainsKey('KEYFILE')) { $envText = "`$env:KEYFILE=<key file>; $envText" }
-  [System.IO.File]::WriteAllText("$f.cmd", "$envText" + "powershell -NoProfile -ExecutionPolicy Bypass -File direct\$Script.ps1 $($ScriptArgs -join ' ')`n", $utf8)
+  $envText = (@($Vars.GetEnumerator() | Where-Object { $_.Key -ne 'KEYFILE' } | ForEach-Object { "`$env:$($_.Key)='$($_.Value)'; " }) -join '')
+  if ($Vars.ContainsKey('KEYFILE')) { $envText = "`$env:KEYFILE=<key file>; $envText" }
+  [System.IO.File]::WriteAllText("$f.cmd", "$envText" + "powershell -NoProfile -ExecutionPolicy Bypass -File direct\$ScriptName.ps1 $($ScriptArgs -join ' ')`n", $utf8)
   Write-Host "=== $($script:N) $Name"
   $saved = @{}
-  foreach ($k in $Env.Keys) { $saved[$k] = [Environment]::GetEnvironmentVariable($k); [Environment]::SetEnvironmentVariable($k, [string]$Env[$k]) }
+  foreach ($k in $Vars.Keys) { $saved[$k] = [Environment]::GetEnvironmentVariable($k); [Environment]::SetEnvironmentVariable($k, [string]$Vars[$k]) }
   $rc = 1
   try {
-    $argv = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "direct\$Script.ps1") + $ScriptArgs
+    $argv = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "direct\$ScriptName.ps1") + $ScriptArgs
     $p = Start-Process -FilePath $PS -ArgumentList $argv -RedirectStandardOutput "$f.out" -RedirectStandardError "$f.err" -NoNewWindow -Wait -PassThru
     $rc = $p.ExitCode
   } catch {

@@ -113,12 +113,15 @@ say "build lz4 (static)"
 lic lz4 "$WORK/src/lz4/lib/LICENSE" "$WORK/src/lz4/LICENSE"
 
 # ─── OpenVPN, linked against the static libraries above ───
+# configure's AC_CHECK_LIB links "-llz4" / "-llzo2": they need -L to our dir (a bare .a path is not enough; run
+# 48812644211 "No compatible LZ4 compression library found"). $DEPS/lib holds only .a files (no-shared,
+# --disable-shared, liblz4.a), so -l resolves to the static ones; the otool gate below proves it.
 fetch openvpn
 say "build openvpn"
 ( cd "$WORK/src/openvpn" && ./configure \
     OPENSSL_CFLAGS="-I$DEPS/include" OPENSSL_LIBS="$DEPS/lib/libssl.a $DEPS/lib/libcrypto.a" \
-    LZO_CFLAGS="-I$DEPS/include" LZO_LIBS="$DEPS/lib/liblzo2.a" \
-    LZ4_CFLAGS="-I$DEPS/include" LZ4_LIBS="$DEPS/lib/liblz4.a" \
+    LZO_CFLAGS="-I$DEPS/include" LZO_LIBS="-L$DEPS/lib -llzo2" \
+    LZ4_CFLAGS="-I$DEPS/include" LZ4_LIBS="-L$DEPS/lib -llz4" \
     --disable-plugin-auth-pam --disable-plugin-down-root --disable-pkcs11 --disable-debug --enable-lzo --enable-lz4 >/dev/null \
   && make -j"$JOBS" >/dev/null )
 install -m 755 "$WORK/src/openvpn/src/openvpn/openvpn" "$OUT/tools/openvpn"

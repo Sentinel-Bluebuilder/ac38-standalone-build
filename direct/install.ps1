@@ -110,12 +110,12 @@ Invoke-Direct {
     Invoke-Step $E_NETWORK download-failed ('Start-Sleep -Seconds 60; ' + $again) none curl @('-fsSL', '-o', $relSums, "$burl/SHA256SUMS")
     $hit = @([System.IO.File]::ReadAllLines($relSums) | Where-Object { $_ -match "^[0-9a-f]{64}\s+\*?$([regex]::Escape($BUNDLE_NAME))$" })
     if ($hit.Count -ne 1) { Fail $E_SAFETY checksum-mismatch "$burl/SHA256SUMS lists no single $BUNDLE_NAME; nothing installed" "curl.exe -fsSL $burl/SHA256SUMS" none }
-    $want = ($hit[0] -split '\s+')[0]
+    $zipSha = ($hit[0] -split '\s+')[0]
     $zip = Join-Path $work $BUNDLE_NAME
     Invoke-Step $E_NETWORK download-failed ('Start-Sleep -Seconds 60; ' + $again) none curl @('-fsSL', '-o', $zip, "$burl/$BUNDLE_NAME")
     Write-Cmd "Get-FileHash -Algorithm SHA256 $(Q $zip)"
     $got = Get-Sha $zip
-    if ($got -ne $want) { Fail $E_SAFETY checksum-mismatch "$BUNDLE_NAME has SHA-256 $got, not $want from $burl/SHA256SUMS; nothing installed" ('Start-Sleep -Seconds 60; ' + $again) none }
+    if ($got -ne $zipSha) { Fail $E_SAFETY checksum-mismatch "$BUNDLE_NAME has SHA-256 $got, not $zipSha from $burl/SHA256SUMS; nothing installed" ('Start-Sleep -Seconds 60; ' + $again) none }
     $root = Join-Path $work 'bundle'
     Write-Cmd "Expand-Archive -LiteralPath $(Q $zip) -DestinationPath $(Q $root)"
     Expand-Archive -LiteralPath $zip -DestinationPath $root -Force

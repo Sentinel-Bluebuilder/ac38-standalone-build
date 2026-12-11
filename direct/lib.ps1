@@ -263,7 +263,7 @@ function Get-RaiseCapCmd {
   $add = 5000000L; if ($env:ALLOWANCE) { $add = [long]$env:ALLOWANCE }
   $new = $left + $add
   if ($script:GRANT) {
-    return (Then (Then "sentinel-dvpn grant update-grant --grant $GRANT --allowance $new" "sentinel-dvpn wallet approve-delegate --amount-base-units $new") $CMD)
+    return (Then (Then "sentinel-dvpn grant update-grant --grant $($script:GRANT) --allowance $new" "sentinel-dvpn wallet approve-delegate --amount-base-units $new") $CMD)
   }
   return (Then (D refund '--revoke --yes') (D connect '--yes'))
 }
