@@ -11,10 +11,12 @@
 #   CLOSE_WAIT_MAX=9000 s for the 2 h close grace
 #
 # Two jobs, so the long (billed) runner does only the money walk:
-#   MODE=checks (short, signs nothing): install → install state → faults.sh
+#   MODE=checks (short, signs nothing): install → install state. faults.sh is NOT here: it needs a running daemon,
+#     and on macOS the daemon starts only once the grant exists (connect.sh), which needs the funded wallet.
 #   MODE=walk   (long): install → fund-request → fund-device
 #     → full walk on the first protocol (connect, status, disconnect)
 #     → connect + disconnect on each other protocol
+#     → faults.sh (no money: the daemon runs and the grant still exists)
 #     → close-all (it starts the channel closes, then stops with close-wait) → wait out the grace
 #     → close-all again until ok ($EV/.closed) → read back 0.
 #   No $EV/.closed at the end: the workflow's always() step runs rescue-device.sh (device SOL → owner key).
@@ -81,11 +83,6 @@ fi
   echo '## config kill_switch'; sudo grep '^kill_switch' "/Library/Application Support/sentinel-dvpn/c1/config.toml" 2>&1
 } > "$EV/install-state.txt" 2>&1
 
-if [ "$RC" = 0 ] && [ "$MODE" = checks ]; then
-  # ─── checks job: faults.sh (no money) ───
-  step faults 0 env LOG="$EV/faults.log" sh direct/faults.sh
-fi
-
 if [ "$RC" = 0 ] && [ "$MODE" = walk ]; then
   # ─── 2. money ───
   step fund-request 0 sh direct/fund-request.sh
@@ -105,6 +102,16 @@ if [ "$RC" = 0 ] && [ "$MODE" = walk ]; then
     { echo "## after $p"; netstat -rn -f inet 2>&1 | head -30; } >> "$EV/routes-after.txt"
     FIRST=0
   done
+
+  # ─── 3b. faults.sh (no money; it stops, restarts and reinstalls the daemon): only now is a daemon running ───
+  step faults 0 env LOG="$EV/faults.log" sh direct/faults.sh
+  # faults.sh restarts the daemon itself; if it stopped part-way, start it again so close-all still has one
+  if ! sudo launchctl print system/co.sentinel.direct.sentinel-dvpnd.c1 2>/dev/null | grep -q "state = running"; then
+    echo "after faults: the daemon is not running; kickstart" | tee -a "$EV/faults-after.txt" >&2
+    sudo launchctl kickstart system/co.sentinel.direct.sentinel-dvpnd.c1 >> "$EV/faults-after.txt" 2>&1 \
+      || echo "after faults: kickstart failed (exit $?); close-all will report daemon-unavailable if it needs it" | tee -a "$EV/faults-after.txt" >&2
+    sleep 10
+  fi
 
   # ─── 4. close-all: the first run starts the closes and stops with close-wait; wait out the grace ───
   step close-all-1 1 sh direct/close-all.sh --to "$TO" --yes

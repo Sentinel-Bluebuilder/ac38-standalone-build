@@ -2,7 +2,7 @@
 # .github/workflows/macos-walk.yml in the run repo, next to the whole direct/ tree and docs/DIRECT-REFERENCE.md,
 # mirrored at a pinned sha that walk.sh records in run.txt).
 # Two jobs, so the long, billed runner does only the money walk:
-#   checks  short, signs nothing: install from the bundle + install state + direct/faults.sh
+#   checks  short, signs nothing: install from the bundle + install state (faults.sh runs in walk: it needs the daemon)
 #   walk    long: install, fund, the 6-protocol walk, close-all after the 2 h close grace (timeout 300 min)
 # Spends devnet money from the WALK_KEY_MAC secret (set by the LEAD from the key file; nobody else sees it).
 # Bundle: EITHER the final release directory (bundle_url: SHA256SUMS + standalone-darwin-arm64.tar.gz), OR, until it
@@ -87,7 +87,7 @@ jobs:
           [ -n "$WALK_KEY" ] || { echo 'secret WALK_KEY_MAC is empty'; exit 1; }
           printf '%s' "$WALK_KEY" > "$KEYFILE"; chmod 600 "$KEYFILE"
           echo "key file written ($(wc -c < "$KEYFILE" | tr -d ' ') bytes)"
-      - name: install + faults
+      - name: install
         run: |
           if [ -z "$BUNDLE_URL_IN" ]; then export BUNDLE_DIR="$RUNNER_TEMP/bundle"; else export BUNDLE_URL="$BUNDLE_URL_IN"; fi
           MODE=checks /bin/bash direct/macos/ci/walk.sh
