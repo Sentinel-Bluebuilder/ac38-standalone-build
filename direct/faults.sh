@@ -39,23 +39,58 @@ FX=$(mktemp -d)
 LOG=${LOG:-faults-$(date -u +%Y%m%dT%H%M%SZ).log}
 PASS=0; FAILN=0
 REAL_DVPN=$(command -v sentinel-dvpn)
-# a --to that holds tDVPN, found at run time, for the close-all previews: the owner of the mint's largest token
-# account, or else the funder (fee payer of the owner key's first transaction). getTokenLargestAccounts is often 429.
+# ─── a --to that holds tDVPN, for the close-all previews ───
+# HOLDER=<address>: use it, no lookup. Else two lookups per round, rounds 10/20/40 s apart, the raw RPC reply
+# (300 chars) logged on each failure (the same as faults.ps1):
+#   1. getTokenLargestAccounts on the mint, then the owner of the largest account (public RPCs often 429 it,
+#      and refuse it outright from some cloud IPs);
+#   2. the mint's recent transactions: an on-curve owner with a positive tDVPN balance after the transaction.
+# Nothing found: one rpc-unavailable line, exit 6 (no case has run, nothing was paid).
 RPCU=${RPC_URL:-https://api.devnet.solana.com}
+MINT=Hen2LVP6KooGaXEvdSyCHWghsEY4gLLn7wix8z6zHFSa
 jr() { curl -s -m 20 "$RPCU" -H 'content-type: application/json' -d "$1"; }
-HOLDER=""; i=0
-while [ -z "$HOLDER" ] && [ $i -lt 3 ]; do
-  HOLDER_TA=$(jr '{"jsonrpc":"2.0","id":1,"method":"getTokenLargestAccounts","params":["Hen2LVP6KooGaXEvdSyCHWghsEY4gLLn7wix8z6zHFSa"]}' | jq -r '.result.value[0].address // empty')
-  [ -z "$HOLDER_TA" ] || HOLDER=$(jr "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"getAccountInfo\",\"params\":[\"$HOLDER_TA\",{\"encoding\":\"jsonParsed\"}]}" | jq -r '.result.value.data.parsed.info.owner // empty')
-  [ -n "$HOLDER" ] || { i=$((i + 1)); sleep 10; }
-done
-if [ -z "$HOLDER" ]; then
-  FX_OWNER=$("$REAL_DVPN" key show owner | jq -r .public_key)
-  FIRST=$(jr "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"getSignaturesForAddress\",\"params\":[\"$FX_OWNER\",{\"limit\":1000}]}" | jq -r '.result[-1].signature // empty')
-  [ -z "$FIRST" ] || HOLDER=$(jr "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"getTransaction\",\"params\":[\"$FIRST\",{\"encoding\":\"json\",\"maxSupportedTransactionVersion\":0}]}" | jq -r '.result.transaction.message.accountKeys[0] // empty')
+rpc_miss() { echo "holder lookup ($1) on $RPCU: $(printf '%s' "${2:-(no reply)}" | tr '\n' ' ' | cut -c1-300)" >&2; }
+holder_largest() {
+  hl_r=$(jr "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"getTokenLargestAccounts\",\"params\":[\"$MINT\"]}")
+  hl_ta=$(printf '%s' "$hl_r" | jq -r '.result.value[0].address // empty' 2>/dev/null)
+  [ -n "$hl_ta" ] || { rpc_miss getTokenLargestAccounts "$hl_r"; return 0; }
+  hl_r=$(jr "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"getAccountInfo\",\"params\":[\"$hl_ta\",{\"encoding\":\"jsonParsed\"}]}")
+  hl_o=$(printf '%s' "$hl_r" | jq -r '.result.value.data.parsed.info.owner // empty' 2>/dev/null)
+  [ -n "$hl_o" ] || { rpc_miss getAccountInfo "$hl_r"; return 0; }
+  printf '%s' "$hl_o"
+}
+holder_recent() {
+  hr_r=$(jr "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"getSignaturesForAddress\",\"params\":[\"$MINT\",{\"limit\":15}]}")
+  hr_sigs=$(printf '%s' "$hr_r" | jq -r '.result[]? | select(.err == null) | .signature' 2>/dev/null)
+  [ -n "$hr_sigs" ] || { rpc_miss getSignaturesForAddress "$hr_r"; return 0; }
+  for hr_s in $hr_sigs; do
+    hr_t=$(jr "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"getTransaction\",\"params\":[\"$hr_s\",{\"encoding\":\"json\",\"maxSupportedTransactionVersion\":0}]}")
+    printf '%s' "$hr_t" | jq -e '.result' >/dev/null 2>&1 || { rpc_miss getTransaction "$hr_t"; sleep 1; continue; }
+    for hr_o in $(printf '%s' "$hr_t" | jq -r --arg m "$MINT" '.result.meta.postTokenBalances[]?
+        | select(.mint == $m and .owner != null and ((.uiTokenAmount.amount // "0") | tonumber) > 0) | .owner' 2>/dev/null); do
+      if python3 -I direct/soltx.py oncurve "$hr_o"; then printf '%s' "$hr_o"; return 0; fi
+    done
+    sleep 1
+  done
+}
+HOLDER_FROM=given
+if [ -n "${HOLDER:-}" ]; then
+  printf '%s' "$HOLDER" | grep -Eq '^[1-9A-HJ-NP-Za-km-z]{32,44}$' || { echo "HOLDER is not a base58 address: $HOLDER" >&2; exit 3; }
+else
+  HOLDER=""; HOLDER_FROM="found at run time"
+  for hw in 10 20 40 0; do
+    HOLDER=$(holder_largest)
+    [ -n "$HOLDER" ] || HOLDER=$(holder_recent)
+    [ -z "$HOLDER" ] || break
+    [ "$hw" = 0 ] || { echo "no tDVPN holder found yet; retrying in $hw s" >&2; sleep "$hw"; }
+  done
 fi
-[ -n "$HOLDER" ] || { echo "cannot find a tDVPN holder on $RPCU for the close-all cases" >&2; exit 1; }
-echo "close-all cases use --to $HOLDER (found at run time)" >&2
+if [ -z "$HOLDER" ]; then
+  echo "cannot find a tDVPN holder on $RPCU for the close-all cases (set HOLDER=<a wallet that holds tDVPN>)" >&2
+  echo '{"ok":false,"step":"faults","code":"rpc-unavailable","money":"none","moneyNote":"Nothing was paid.","error":"no tDVPN holder found for the close-all cases","next":"sleep 60 && sh direct/faults.sh"}'
+  exit 6
+fi
+echo "close-all cases use --to $HOLDER ($HOLDER_FROM)" >&2
 # a fresh wallet address with no token account, made at run time (openssl ed25519 key, public half only)
 NO_TA=$(openssl genpkey -algorithm ed25519 2>/dev/null | openssl pkey -pubout -outform DER 2>/dev/null | tail -c 32 \
   | python3 -I -c 'import string, sys

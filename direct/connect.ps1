@@ -77,7 +77,7 @@ Invoke-Direct {
       foreach ($p in $PROTOCOLS) {
         if ($p -eq $PROTOCOL) { continue }
         $r = Invoke-Native sentinel-dvpn @('node', 'search', '--service', $p, '--live')
-        if ($r.code -eq 0) { try { if (@($r.out | ConvertFrom-Json | Where-Object { $_ }).Count) { $other = $p; break } } catch { Write-Note "node search $p`: not JSON" } }
+        if ($r.code -eq 0) { try { if (@(ConvertFrom-JsonList $r.out | Where-Object { $_ }).Count) { $other = $p; break } } catch { Write-Note "node search $p`: not JSON" } }
       }
       $nx = if ($other) { (SetEnv PROTOCOL $other) + '; ' + (D connect) } else { 'Start-Sleep -Seconds 60; ' + $CMD }
       Fail $E_OTHER no-nodes "no live $PROTOCOL node found$(if ($other) { "; $other has live nodes" })" $nx none

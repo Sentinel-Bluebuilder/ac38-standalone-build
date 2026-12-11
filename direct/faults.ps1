@@ -314,7 +314,7 @@ function Cl([string]$name, [string]$want, [string]$m, [string]$e) {
 $E429 = 'error: searching accounts: (*jsonrpc.RPCError)(0x30)({\n Code: (int) 429,\n Message: (string) (len=31) "Connection rate limits exceeded",\n Data: (interface {}) <nil>\n})'
 $EREFUSED = 'error: fetching config: rpc call getAccountInfo() on http://127.0.0.1:9: Post "http://127.0.0.1:9": dial tcp 127.0.0.1:9: connectex: No connection could be made because the target machine actively refused it.'
 $EPIPE = 'error: calling daemon: open \\.\pipe\ProtectedPrefix\Administrators\sentinel-dvpn\c1: The system cannot find the file specified.'
-$nodesNow = (Real $REAL_DVPN @('node', 'search', '--service', 'wireguard', '--live')) | ConvertFrom-Json
+$nodesNow = @(ConvertFrom-JsonList (Real $REAL_DVPN @('node', 'search', '--service', 'wireguard', '--live')))
 $NODE_OK = [string](@($nodesNow) | Sort-Object { [long]$_.value.channel_price_per_gb } | Select-Object -First 1).address
 $none = @{}
 Log "faults.ps1 $([DateTime]::UtcNow.ToString('s'))Z on $env:COMPUTERNAME; PowerShell $($PSVersionTable.PSVersion); node $NODE_OK"
