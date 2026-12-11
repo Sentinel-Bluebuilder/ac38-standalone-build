@@ -11,8 +11,8 @@ openssl          3.5.4         tar https://github.com/openssl/openssl/releases/d
 lzo              2.10          tar https://www.oberhumer.com/opensource/lzo/download/lzo-2.10.tar.gz c0f892943208266f9b6543b3ae308fab6284c5c90e627931446fb49b4221a072
 lz4              1.10.0        tar https://github.com/lz4/lz4/releases/download/v1.10.0/lz4-1.10.0.tar.gz 537512904744b35e232912055ccf8ec66d768639ff3abe5788d90d792ec5f48b
 openvpn          2.6.23        tar https://swupdate.openvpn.net/community/releases/openvpn-2.6.23.tar.gz 4041c709162bec1325abf5aa8cf27a255cc477c634b15ee310411c701fc40a96
-bash             5.2.37        tar https://ftp.gnu.org/gnu/bash/bash-5.2.37.tar.gz -
-wireguard-tools  v1.0.20250521 git https://git.zx2c4.com/wireguard-tools -
-wireguard-go     0.0.20250522  git https://git.zx2c4.com/wireguard-go -
+bash             5.2.37        tar https://ftp.gnu.org/gnu/bash/bash-5.2.37.tar.gz 9599b22ecd1d5787ad7d3b7bf0c59f312b3396d1e281175dd1f8a4014da621ff
+wireguard-tools  v1.0.20250521 git https://git.zx2c4.com/wireguard-tools e2ecaaa739144997ccff89d6ad6ec81698ea6ced
+wireguard-go     0.0.20250522  git https://git.zx2c4.com/wireguard-go f333402bd9cbe0f3eeb02507bd14e23d7d639280
 amneziawg-tools  v3.1.20260812 git https://github.com/amnezia-vpn/amneziawg-tools.git ee0f0a9aa34ff0a0da4b3433b9512781cfe02843
 amneziawg-go     v3.1.20260812 git https://github.com/amnezia-vpn/amneziawg-go.git 1f50ad736ecca22a9bfc7b4606805ec9ca49fe48

@@ -8,6 +8,7 @@
 #
 #   sh direct/ci/linux-walk.sh                       # MODE=walk: the paid sitting
 #   MODE=final TO=<funder address> sh direct/ci/linux-walk.sh   # after the 2 h close wait: everything back, read back 0
+#   MODE=dry sh direct/ci/linux-walk.sh              # every step that signs nothing, for real; no --yes anywhere
 #
 # MODE=walk, in order:
 #   0. (BUNDLE_URL or BUNDLE_DIR set: install.sh again from it) · fund-request.sh (must say funded, or nothing runs)
@@ -19,6 +20,9 @@
 #   4. MCP: vpn_agent_status, vpn_up {protocol, max_price, yes}, vpn_status, vpn_down {yes} through
 #      mcp/server.js with the direct backend (direct/ci/mcp-call.mjs). vpn_down's refund --yes starts the
 #      close of every deposit of this run
+# MODE=dry: fund-request (not-funded is expected on an unfunded wallet), the connect preview of every protocol,
+#   status (daemon-unavailable is expected before the first grant), refund preview, MCP vpn_agent_status and
+#   vpn_up WITHOUT yes (its preview), then the same evidence, key scan and RESULT.md. Nothing is signed.
 # MODE=final: refund.sh preview, then close-all.sh --to TO --yes (close-wait = the grace is not over: run again
 #   later), then fund-request.sh as the read-back (exit 4 not-funded with both keys at 0 is the expected answer).
 #
@@ -39,7 +43,7 @@ set -u
 
 MODE=${MODE:-walk}
 case $MODE in
-  walk) ;;
+  walk|dry) ;;
   final) : "${TO:?MODE=final needs TO=<the funder address close-all sends everything to>}" ;;
   *) echo "MODE must be walk or final (got $MODE)" >&2; exit 3 ;;
 esac
@@ -98,7 +102,24 @@ connected() {   # <protocol>: the connect line's IPs for the PROOF row
     >> "$EV/ips.jsonl" 2>/dev/null || echo "{\"protocol\":\"$1\",\"note\":\"no JSON line\"}" >> "$EV/ips.jsonl"
 }
 
-if [ "$MODE" = walk ]; then
+if [ "$MODE" = dry ]; then
+  # ─── dry: every non-signing step, for real ───
+  step setup fund-request 0 sh direct/fund-request.sh
+  for p in $PROTOCOLS; do
+    step "$p" connect-preview 0 env PROTOCOL="$p" ESCROW="$WALK_ESCROW" ALLOWANCE="$WALK_ALLOWANCE" MAX_PRICE="$WALK_MAX_PRICE" sh direct/connect.sh
+  done
+  step setup status 0 sh direct/status.sh
+  step setup refund-preview 0 sh direct/refund.sh
+  if command -v "$NODE_BIN" >/dev/null 2>&1; then
+    step mcp vpn_agent_status 0 env AGENTIC_PRIVACY_BACKEND=direct "$NODE_BIN" direct/ci/mcp-call.mjs vpn_agent_status '{}'
+    step mcp vpn_up-preview 0 env AGENTIC_PRIVACY_BACKEND=direct "$NODE_BIN" direct/ci/mcp-call.mjs vpn_up \
+      "{\"protocol\":\"$MCP_PROTOCOL\",\"max_price\":\"$MCP_MAX_PRICE\"}"
+  else
+    echo "$NODE_BIN not found: the MCP steps did not run" >&2
+    printf '{"n":%s,"group":"mcp","name":"skipped","rc":127,"ok":false,"code":"node-missing","json":null}\n' "$((N + 1))" >> "$EV/steps.jsonl"
+    N=$((N + 1))
+  fi
+elif [ "$MODE" = walk ]; then
   # ─── 0. setup ───
   if [ -n "${BUNDLE_URL:-}" ]; then
     step setup install 0 sudo BUNDLE_URL="$BUNDLE_URL" sh direct/install.sh
@@ -171,6 +192,8 @@ fi
 # ─── summary ───
 # a non-zero answer that is the expected one: a preview (2), close-wait in final, not-funded at the read-back
 EXPECTED='(.rc == 2 and (.json.needsConfirm == true)) or (.name == "read-back" and .rc == 4) or (.group == "final" and .code == "close-wait")'
+# dry on an unfunded wallet: not-funded, and no daemon before the first grant, are the expected answers
+[ "$MODE" != dry ] || EXPECTED="$EXPECTED"' or (.name == "fund-request" and .code == "not-funded") or (.name == "status" and .code == "daemon-unavailable")'
 FAILS=$(jq -s "[.[] | select(.rc != 0) | select(($EXPECTED) | not)] | length" "$EV/steps.jsonl") || {
   echo "could not count the failed steps from $EV/steps.jsonl" >&2; FAILS=unknown; }
 {
