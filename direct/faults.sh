@@ -64,7 +64,7 @@ holder_recent() {
   hr_sigs=$(printf '%s' "$hr_r" | jq -r '.result[]? | select(.err == null) | .signature' 2>/dev/null)
   [ -n "$hr_sigs" ] || { rpc_miss getSignaturesForAddress "$hr_r"; return 0; }
   for hr_s in $hr_sigs; do
-    hr_t=$(jr "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"getTransaction\",\"params\":[\"$hr_s\",{\"encoding\":\"json\",\"maxSupportedTransactionVersion\":0}]}")
+    hr_t=$(jr "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"getTransaction\",\"params\":[\"$hr_s\",{\"encoding\":\"json\",\"maxSupportedTransactionVersion\":1}]}")
     printf '%s' "$hr_t" | jq -e '.result' >/dev/null 2>&1 || { rpc_miss getTransaction "$hr_t"; sleep 1; continue; }
     for hr_o in $(printf '%s' "$hr_t" | jq -r --arg m "$MINT" '.result.meta.postTokenBalances[]?
         | select(.mint == $m and .owner != null and ((.uiTokenAmount.amount // "0") | tonumber) > 0) | .owner' 2>/dev/null); do
