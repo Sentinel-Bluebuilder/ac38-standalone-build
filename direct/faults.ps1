@@ -108,10 +108,13 @@ $env:PATH = "$FX\bin;$PATH0"
 
 # --- DIRECT-REFERENCE.md lookups ---
 $docLines = [System.IO.File]::ReadAllLines((Join-Path $repo $DOC))
-function Get-DocExit([string]$code, [string]$money) {
+function Get-DocExit([string]$code, [string]$money) {   # as faults.sh doc_exit: 3 and 6 hold only with money none, else 1
   foreach ($n in 3, 4, 5, 6) {
-    if (@($docLines | Where-Object { $_ -match "^\| $n \|" -and $_.Contains("``$code``") }).Count) { if ($n -eq 6 -and $money -ne 'none') { return 1 }; return $n }
+    if (@($docLines | Where-Object { $_ -match "^\| $n \|" -and $_.Contains("``$code``") }).Count) { if (($n -eq 6 -or $n -eq 3) -and $money -ne 'none') { return 1 }; return $n }
   }
+  # not in the exit table: the code table's own "exit N" for it (e.g. unsupported-arch), else 1
+  $row = @($docLines | Where-Object { $_.StartsWith("| ``$code`` |") }) | Select-Object -First 1
+  if ($row -and $row -match 'exit ([0-9])') { return [int]$Matches[1] }
   return 1
 }
 function Test-DocCode([string]$code) {
@@ -447,6 +450,10 @@ $ok64 = New-Object byte[] 32; [System.Security.Cryptography.RandomNumberGenerato
 
 # --- classify: every program / daemon error row ---
 Cl cl-spending-limit spending-limit none 'Error Code: AmountExceedsAllowance. Error Number: 6024'
+Cl cl-protocol-missing protocol-missing none 'calling daemon: starting wireguard client: binary not found: wg-quick'
+Cl cl-protocol-unclear protocol-missing unclear 'calling daemon: rpc error: code = Unknown desc = missing on PATH: [hysteria2]'
+Cl cl-broken-pipe rpc-unavailable none 'Post "https://api.devnet.solana.com": write tcp 10.0.0.4:50000->1.2.3.4:443: wsasend: broken pipe: EOF'   # not the daemon pipe
+Cl cl-daemon-pipe daemon-unavailable none 'open \\.\pipe\ProtectedPrefix\Administrators\sentinel-dvpn\c1: The system cannot find the file specified.'
 Cl cl-device-permission device-permission none 'Error Code: PermissionNotGranted. Error Number: 6046'
 Cl cl-service-down service-down none 'Error Code: OperationPaused. Error Number: 6001'
 Cl cl-node-gone node-gone none 'Error Code: NodeNotListed. Error Number: 6015'

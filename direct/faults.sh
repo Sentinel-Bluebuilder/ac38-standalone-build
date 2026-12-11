@@ -147,7 +147,9 @@ doc_exit() { # doc_exit <code> <money>: the exit the exit table gives (3 and 6 h
       return
     fi
   done
-  echo 1
+  # not in the exit table: the code table's own "exit N" for it (e.g. unsupported-arch), else 1
+  dx_n=$(grep -E "^\| \`$1\` \|" "$DOC" | grep -oE 'exit [0-9]' | head -1 | cut -c6)
+  echo "${dx_n:-1}"
 }
 doc_code() { # the code is listed in the Path B code table
   awk '/^\| Path B `code` \|/{t=1; next} t && /^$/{exit} t' "$DOC" | grep -q "\`$1\`"
@@ -524,7 +526,7 @@ else
   echo "checksum-mismatch      skipped on macOS: the direct-v1 release is Linux only (bundle-mismatch / bundle-listed-absent cover it)" | tee -a "$LOG"
 fi
 out=$(/usr/bin/sudo env PATH="$FX/bin:$PATH" FX_ARCH=riscv64 sh direct/install.sh 2>"$FX/arch.err" </dev/null); rc=$?
-check unsupported-cpu unsupported "$rc" "$(printf '%s\n' "$out" | tail -1)"
+check unsupported-cpu unsupported-arch "$rc" "$(printf '%s\n' "$out" | tail -1)"
 # KEYFILE= (an owner key file you already have): every refusal comes before anything is installed
 (umask 077; cp "$OWNER_KEY" "$FX/k-same.json"; cp "$OWNER_KEY" "$FX/k-644.json"; echo '[1,2]' > "$FX/k-bad.json"
  python3 -I -c 'import json, os; print(json.dumps(list(os.urandom(64))))' > "$FX/k-other.json")

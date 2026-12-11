@@ -48,7 +48,7 @@ GRANT=""
 # wait_line: the success line while a close is still in its wait: next sleeps until the EARLIEST due (chain
 # clock + 5 s), then reruns with --yes; channels[] lists every closing channel and when it is due
 wait_line() {
-  WHEN=$(date -u -d "@$WAIT_UNTIL" +%Y-%m-%dT%H:%M:%SZ)
+  WHEN=$(plat_epoch_iso "$WAIT_UNTIL") || WHEN="unix $WAIT_UNTIL"
   CH=$(echo "$CHANNELS" | jq -c --argjson now "$NOW" --argjson g "$GRACE" \
     '[.[] | select(.value.status <= 1) | {channel: .address, closeAfter: (((if .value.status == 1 then .value.close_started_at else $now end) + $g) | todate)}]')
   N=$((WAIT_UNTIL - $(chain_now) + 5)); [ "$N" -gt 5 ] || N=5

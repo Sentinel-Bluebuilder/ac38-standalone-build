@@ -232,12 +232,16 @@ function Invoke-Classify([string]$t, [string]$m = 'none') {
   if ($t -cmatch '6032|ChannelNotOpen') { Fail $E_OTHER deposit-unusable $t (D connect '--yes') refund }
   if ($t -cmatch '6023|BalanceZero') { Fail $E_OTHER nothing-to-withdraw $t (D refund) refund }
   if ($t -cmatch 'escrow below node minimum') { Fail $E_USAGE escrow-below-minimum $t ((Unset ESCROW) + '; ' + (D connect)) none }
+  if ($t -cmatch 'binary not found|missing on PATH|executable file not found') {   # go-sdk ErrBinaryNotFound / preflight
+    if ($m -eq 'none') { Fail $E_USAGE protocol-missing $t (Then (D install) $CMD) none }
+    Fail $E_OTHER protocol-missing $t (Then (D install) $check) $m
+  }
   if ($t -cmatch 'a session is already active') { Fail $E_OTHER session-active $t (D status) none }
   if ($t -cmatch 'no active session') { Fail $E_OTHER no-session $t "sentinel-dvpn client sessions --instance $INSTANCE" none }
   if ($t -cmatch 'accepts .* arg|unknown flag|unknown command|is required|required flag') { Fail $E_USAGE usage $t "$CMD_BASE --help" none }
   if ($t -cmatch 'ConstraintSeeds|2006|ConstraintAddress|2012') {
     Fail $E_OTHER wrong-account $t "Select-String -Path docs\DIRECT-REFERENCE.md -Pattern 'wrong-account' -Context 0,1" none }
-  if ($t -cmatch 'pipe|code = Unavailable|calling daemon|daemon unavailable') {
+  if ($t -cmatch '\\\\\.\\pipe\\|ProtectedPrefix\\Administrators\\sentinel-dvpn|All pipe instances are busy|code = Unavailable|calling daemon|daemon unavailable') {
     if ($m -eq 'none') { Fail $E_OTHER daemon-unavailable $t (Then "sc.exe start '$SERVICE'" $CMD) none }
     Fail $E_OTHER daemon-unavailable $t $check $m
   }
@@ -267,7 +271,11 @@ function Get-RaiseCapCmd {
 # need <tool>: tool-missing (exit 3) whose next installs it
 function Assert-Tool([string]$name) {
   if (Resolve-Tool $name) { return }
-  $nx = if ($name -in 'sentinel-dvpn', 'sentinel-dvpnd') { D install } else { "winget install --id cURL.cURL -e" }
+  $nx = switch ($name) {
+    { $_ -in 'sentinel-dvpn', 'sentinel-dvpnd' } { D install; break }
+    'curl' { 'winget install --id cURL.cURL -e'; break }   # Windows 10 1803+ ships curl.exe in System32
+    default { "Get-Command $name -All" }
+  }
   Fail $E_USAGE tool-missing "$name not found on PATH" $nx none
 }
 function Test-Admin {
@@ -382,6 +390,13 @@ function Get-Market($nodes) {
   return @{ P50 = $p50; P75 = $p75; N = $k.Count }
 }
 # the cheapest node priced at or below the cap: @{ address; price } or $null
+# Test-SingleProtocol <node>: its on-chain protocols mask has exactly one bit set. Client start has no protocol flag, so a
+# node listing several picks one itself. Only "one bit" is tested: live masks do not follow the upstream bit order
+function Test-SingleProtocol($n) {
+  $m = 0L
+  try { $m = [long]$n.value.protocols } catch { return $false }
+  return ($m -gt 0 -and ($m -band ($m - 1)) -eq 0)
+}
 function Get-CheapestUnder($nodes, [long]$cap) {
   $n = @(@($nodes) | Where-Object { $null -ne (Get-Price $_) -and (Get-Price $_) -le $cap } | Sort-Object { Get-Price $_ } | Select-Object -First 1)
   if (-not $n.Count) { return $null }

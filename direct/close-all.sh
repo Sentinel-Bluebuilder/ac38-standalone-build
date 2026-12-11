@@ -48,15 +48,21 @@ DEVICE=$(device_address)
 bal() { try none sentinel-dvpn wallet balance --owner "$1" 2>/dev/null; }
 sol() { awk -v l="$1" 'BEGIN { printf "%.9f", l / 1000000000 }'; }
 
-# tacct <owner>: "<token account> <program> <amount> <decimals> <lamports>" of its tDVPN token account, or empty
+# tacct <owner>: sets TACCT = "<token account> <program> <amount> <decimals> <lamports>" of its tDVPN token account,
+# or empty when it has none. Runs in this shell (not $(…)) so an RPC that does not answer ends the script as
+# rpc-unavailable instead of reading as "no token account".
 tacct() {
-  sol_rpc "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"getTokenAccountsByOwner\",\"params\":[\"$1\",{\"mint\":\"$MINT\"},{\"encoding\":\"jsonParsed\",\"commitment\":\"confirmed\"}]}" \
-    | jq -r '.result.value[0] // empty | "\(.pubkey) \(.account.owner) \(.account.data.parsed.info.tokenAmount.amount) \(.account.data.parsed.info.tokenAmount.decimals) \(.account.lamports)"'
+  ta_res=$(sol_rpc "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"getTokenAccountsByOwner\",\"params\":[\"$1\",{\"mint\":\"$MINT\"},{\"encoding\":\"jsonParsed\",\"commitment\":\"confirmed\"}]}")
+  printf '%s' "$ta_res" | jq -e '.result.value | type == "array"' >/dev/null 2>&1 \
+    || fail "$E_NETWORK" rpc-unavailable "cannot read the token accounts of $1 from $NODE_RPC: $(printf '%s' "$ta_res" | tr '\n' ' ' | cut -c1-200)" "sleep 60 && $CMD" none
+  TACCT=$(printf '%s' "$ta_res" | jq -r '.result.value[0] // empty | "\(.pubkey) \(.account.owner) \(.account.data.parsed.info.tokenAmount.amount) \(.account.data.parsed.info.tokenAmount.decimals) \(.account.lamports)"')
 }
 
 # The tDVPN needs a token account at --to. Checked before anything is signed (refund.sh withdraws into the
 # owner's token account, so any owner token account means tDVPN will be sent).
-if [ -n "$(tacct "$OWNER")" ] && [ -z "$(tacct "$TO")" ]; then
+tacct "$OWNER"; TA_OWNER=$TACCT
+tacct "$TO"; TA_TO=$TACCT
+if [ -n "$TA_OWNER" ] && [ -z "$TA_TO" ]; then
   fail "$E_OPERATOR" no-token-account "$TO has no tDVPN token account to receive the owner's tDVPN" "sh direct/close-all.sh --help" none \
     "Nothing was paid. Pass a --to that already holds tDVPN (your funder's wallet does)."
 fi
@@ -70,7 +76,7 @@ if [ "$YES" != 1 ]; then
   # payees: refund.sh's own (money coming back), then the sends to --to
   PAYEES=$(printf '%s' "$RP" | jq -c '.payees // []' 2>/dev/null | sed 's/^\[//; s/\]$//') || PAYEES=""
   fee_tx $(( $(printf '%s' "$RP" | jq -r '.feeLamports // 0' 2>/dev/null || echo 0) / 5000 ))
-  TA=$(tacct "$OWNER"); TR=$(echo "$TA" | awk '{print $5}')
+  TA=$TA_OWNER; TR=$(echo "$TA" | awk '{print $5}')
   if [ -n "$TA" ]; then
     payee transfer "$TO" "$OD" "$TR" no owner && fee_tx 1   # transferChecked + closeAccount: tDVPN and the token account rent
   fi
@@ -89,19 +95,21 @@ echo "$R1" >&2
 case $R1 in *'"ok":true'*) ;; *) fail "$E_OTHER" "$(printf '%s' "$R1" | jq -r '.code // "step-failed"')" "refund did not finish" "$(printf '%s' "$R1" | jq -r '.next // "sh direct/refund.sh"')" refund ;; esac
 AFTER=$(printf '%s' "$R1" | jq -r '.closeAfter // empty')
 if [ -n "$AFTER" ]; then
-  WAIT=$(( $(date -u -d "$AFTER" +%s) - $(date -u +%s) + 30 )); [ "$WAIT" -gt 0 ] || WAIT=30
+  AFTER_S=$(plat_iso_epoch "$AFTER") || AFTER_S=$(( $(date -u +%s) + 7200 ))   # unparsed: the full 2 h grace
+  WAIT=$(( AFTER_S - $(date -u +%s) + 30 )); [ "$WAIT" -gt 0 ] || WAIT=30
   fail "$E_OTHER" close-wait "a channel close is still in its wait until $AFTER; nothing was swept yet" "sleep $WAIT && sh direct/close-all.sh --to $TO --yes" refund
 fi
 MONEY_STATE=none
 
 # ─── 3. owner: all tDVPN (transferChecked) + close its token account (rent to --to), then all SOL ───
 SIGS=""
-set -- $(tacct "$OWNER")
+tacct "$OWNER"
+set -- $TACCT
 if [ $# = 5 ]; then
   SRC=$1; TPROG=$2; AMT=$3; DEC=$4
   DST=""
   if [ "$AMT" -gt 0 ]; then
-    DST=$(tacct "$TO" | awk '{print $1}')
+    tacct "$TO"; DST=$(echo "$TACCT" | awk '{print $1}')
     [ -n "$DST" ] || fail "$E_OPERATOR" no-token-account "$TO has no tDVPN token account to receive $(tdvpn "$AMT") tDVPN" \
       "sh direct/close-all.sh --help" none \
       "Nothing was sent. The refund and revoke are done; the tDVPN is still on the owner key."

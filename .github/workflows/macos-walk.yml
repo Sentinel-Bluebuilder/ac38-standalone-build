@@ -4,9 +4,10 @@
 # Two jobs, so the long, billed runner does only the money walk:
 #   checks  short, signs nothing: install from the bundle + install state + direct/faults.sh
 #   walk    long: install, fund, the 6-protocol walk, close-all after the 2 h close grace (timeout 300 min)
-# Spends devnet money from the WALK_KEY secret (set by the LEAD from the key file; nobody else sees it).
-# Bundle: EITHER a workflow artifact of this repo (bundle_run_id + bundle_artifact, the UNPACKED bundle) OR a
-# release directory URL (bundle_url).
+# Spends devnet money from the WALK_KEY_MAC secret (set by the LEAD from the key file; nobody else sees it).
+# Bundle: EITHER the final release directory (bundle_url: SHA256SUMS + standalone-darwin-arm64.tar.gz), OR, until it
+# is published, a merge done here (merge-bundle.sh): the LEAD's base tarball (base_url, pinned by base_sha256: bin/,
+# v2ray/, xray/, hysteria2/) + the tools/ artifact of a macos-tools run (tools_run_id), its SHA256SUMS lines appended.
 name: macos-walk
 
 on:
@@ -18,12 +19,18 @@ on:
       bundle_url:
         description: 'release dir with SHA256SUMS + standalone-darwin-arm64.tar.gz (leave empty to use an artifact)'
         default: ''
-      bundle_run_id:
-        description: 'run id that uploaded the unpacked bundle artifact (when bundle_url is empty)'
+      base_url:
+        description: 'base tarball URL (when bundle_url is empty), e.g. releases/download/bundles-dev/standalone-darwin-arm64-base.tar.gz'
         default: ''
-      bundle_artifact:
-        description: 'artifact name of the unpacked bundle'
-        default: 'standalone-darwin-arm64'
+      base_sha256:
+        description: 'SHA-256 of the base tarball (required with base_url)'
+        default: ''
+      tools_run_id:
+        description: 'macos-tools run id whose tools artifact is merged in (with base_url)'
+        default: ''
+      tools_artifact:
+        description: 'tools artifact name'
+        default: 'standalone-darwin-arm64-tools'
       protocols:
         description: 'protocols, the first gets the full walk'
         default: 'wireguard amneziawg openvpn v2ray xray hysteria2'
@@ -50,29 +57,34 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 40
     env:
-      KEYFILE: ${{ runner.temp }}/walk-key/owner.json
       EV: ${{ github.workspace }}/evidence-checks
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: bundle from artifact
+      # the runner context is not available in a job-level env: (GitHub rejects the whole file); set it here
+      - name: paths
+        run: echo "KEYFILE=$RUNNER_TEMP/walk-key/owner.json" >> "$GITHUB_ENV"
+      - name: tools artifact
         if: inputs.bundle_url == ''
         uses: actions/download-artifact@v4
         with:
-          name: ${{ inputs.bundle_artifact }}
-          run-id: ${{ inputs.bundle_run_id }}
+          name: ${{ inputs.tools_artifact }}
+          run-id: ${{ inputs.tools_run_id }}
           github-token: ${{ github.token }}
-          path: ${{ runner.temp }}/bundle
-      - name: bundle exec bits (artifact zips drop them; install.sh checks hashes, not modes)
+          path: ${{ runner.temp }}/toolsart
+      - name: merge base bundle + tools (pinned base SHA-256, every file checked)
         if: inputs.bundle_url == ''
-        run: find "$RUNNER_TEMP/bundle" -type f -exec chmod 755 {} +
+        env:
+          BASE_URL: ${{ inputs.base_url }}
+          BASE_SHA256: ${{ inputs.base_sha256 }}
+        run: TOOLS_DIR="$RUNNER_TEMP/toolsart" OUT="$RUNNER_TEMP/bundle" /bin/bash direct/macos/ci/merge-bundle.sh
       - name: key file (0600, never printed)
         env:
-          WALK_KEY: ${{ secrets.WALK_KEY }}
+          WALK_KEY: ${{ secrets.WALK_KEY_MAC }}
         run: |
           umask 077; mkdir -p "$(dirname "$KEYFILE")"
-          [ -n "$WALK_KEY" ] || { echo 'secret WALK_KEY is empty'; exit 1; }
+          [ -n "$WALK_KEY" ] || { echo 'secret WALK_KEY_MAC is empty'; exit 1; }
           printf '%s' "$WALK_KEY" > "$KEYFILE"; chmod 600 "$KEYFILE"
           echo "key file written ($(wc -c < "$KEYFILE" | tr -d ' ') bytes)"
       - name: install + faults
@@ -104,29 +116,34 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 300
     env:
-      KEYFILE: ${{ runner.temp }}/walk-key/owner.json
       EV: ${{ github.workspace }}/evidence
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: bundle from artifact
+      # the runner context is not available in a job-level env: (GitHub rejects the whole file); set it here
+      - name: paths
+        run: echo "KEYFILE=$RUNNER_TEMP/walk-key/owner.json" >> "$GITHUB_ENV"
+      - name: tools artifact
         if: inputs.bundle_url == ''
         uses: actions/download-artifact@v4
         with:
-          name: ${{ inputs.bundle_artifact }}
-          run-id: ${{ inputs.bundle_run_id }}
+          name: ${{ inputs.tools_artifact }}
+          run-id: ${{ inputs.tools_run_id }}
           github-token: ${{ github.token }}
-          path: ${{ runner.temp }}/bundle
-      - name: bundle exec bits
+          path: ${{ runner.temp }}/toolsart
+      - name: merge base bundle + tools (pinned base SHA-256, every file checked)
         if: inputs.bundle_url == ''
-        run: find "$RUNNER_TEMP/bundle" -type f -exec chmod 755 {} +
+        env:
+          BASE_URL: ${{ inputs.base_url }}
+          BASE_SHA256: ${{ inputs.base_sha256 }}
+        run: TOOLS_DIR="$RUNNER_TEMP/toolsart" OUT="$RUNNER_TEMP/bundle" /bin/bash direct/macos/ci/merge-bundle.sh
       - name: key file (0600, never printed)
         env:
-          WALK_KEY: ${{ secrets.WALK_KEY }}
+          WALK_KEY: ${{ secrets.WALK_KEY_MAC }}
         run: |
           umask 077; mkdir -p "$(dirname "$KEYFILE")"
-          [ -n "$WALK_KEY" ] || { echo 'secret WALK_KEY is empty'; exit 1; }
+          [ -n "$WALK_KEY" ] || { echo 'secret WALK_KEY_MAC is empty'; exit 1; }
           printf '%s' "$WALK_KEY" > "$KEYFILE"; chmod 600 "$KEYFILE"
           echo "key file written ($(wc -c < "$KEYFILE" | tr -d ' ') bytes)"
       - name: walk

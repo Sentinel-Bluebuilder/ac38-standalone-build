@@ -86,7 +86,7 @@ fi
 case $(uname -m) in
   x86_64) ARCH=amd64 ;;
   aarch64|arm64) ARCH=arm64 ;;
-  *) fail "$E_OTHER" unsupported "unsupported CPU $(uname -m)" "grep -n Needs docs/DIRECT.md" ;;
+  *) fail "$E_USAGE" unsupported-arch "this CPU is $(uname -m): the standalone bundle is built for amd64 (and arm64 where listed); nothing installed. Use the app (Path A)" "grep -n -A6 'Two paths' AGENTS.md" none ;;
 esac
 case $(uname -s) in Darwin) OSN=darwin ;; *) OSN=linux ;; esac
 need curl
@@ -107,7 +107,7 @@ elif [ -n "$BUNDLE_URL" ]; then
   if ! grep -E "^[0-9a-f]{64} [ *]?$BA\$" "$TMP/SHA256SUMS" > "$TMP/archive.sum"; then
     # the bundle is built per CPU as the patched daemon exists (today linux-amd64 only): no asset = this CPU is not supported yet
     grep -qE " [ *]?standalone-$OSN-[a-z0-9]+[.]tar[.]gz\$" "$TMP/SHA256SUMS" \
-      && fail "$E_OTHER" unsupported "the standalone bundle has no $OSN-$ARCH build yet (it lists: $(grep -oE "standalone-$OSN-[a-z0-9]+" "$TMP/SHA256SUMS" | tr '\n' ' ')); nothing installed" "grep -n Needs docs/DIRECT.md" none
+      && fail "$E_USAGE" unsupported-arch "the standalone bundle has no $OSN-$ARCH build yet (it lists: $(grep -oE "standalone-$OSN-[a-z0-9]+" "$TMP/SHA256SUMS" | tr '\n' ' ')); nothing installed. Use the app (Path A)" "grep -n -A6 'Two paths' AGENTS.md" none
     fail "$E_SAFETY" checksum-mismatch "$BUNDLE_URL/SHA256SUMS lists no standalone-$OSN archive; nothing installed" "curl -fsSL $BUNDLE_URL/SHA256SUMS" none
   fi
   step "$E_NETWORK" download-failed "sleep 60 && sudo sh direct/install.sh" none curl -fsSL -o "$TMP/$BA" "$BUNDLE_URL/$BA"

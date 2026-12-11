@@ -59,7 +59,7 @@ Invoke-Direct {
   if ($PSVersionTable.PSEdition -ne 'Core') { $env:PSModulePath = [Environment]::GetEnvironmentVariable('PSModulePath', 'Machine') }
   $again = D install
   $osArch = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment').PROCESSOR_ARCHITECTURE
-  if ($osArch -ne 'AMD64') { Fail $E_OTHER unsupported-arch "this PC is $osArch; the Windows kit is x64 only today" 'Get-ComputerInfo -Property CsSystemType' none }
+  if ($osArch -ne 'AMD64') { Fail $E_USAGE unsupported-arch "this PC is ${osArch}: the standalone bundle is built for windows-amd64 only; nothing installed. Use the app (Path A)" "Select-String -Path AGENTS.md -Pattern 'Two paths' -Context 0,6" none }
   $SKIP = @("$env:SKIP_PROTOCOLS" -split '\s+' | Where-Object { $_ })
   foreach ($sp in $SKIP) { if ($PROTOCOLS -notcontains $sp) { Fail $E_USAGE usage "SKIP_PROTOCOLS names ${sp}: not one of $($PROTOCOLS -join ' ')" ((Unset SKIP_PROTOCOLS) + '; ' + $again) none } }
   $WANT = @($PROTOCOLS | Where-Object { $SKIP -notcontains $_ })

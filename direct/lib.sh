@@ -315,6 +315,15 @@ plat_mode() { stat -c %a "$1"; }
 plat_b64() { base64 -w0; }
 plat_shred() { shred -u "$1"; }   # a temporary copy of a secret key: overwrite, then delete
 plat_tool_ok() { return 0; }   # Linux: on PATH is usable
+# time conversions in UTC: GNU date (-d) first, then BSD/macOS date (-r / -j -f); neither = say so, return 1
+plat_epoch_iso() {   # <unix seconds> -> 2026-12-11T15:08:00Z
+  date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r "$1" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null \
+    || { echo "date: cannot format epoch $1" >&2; return 1; }
+}
+plat_iso_epoch() {   # 2026-12-11T15:08:00Z -> <unix seconds>
+  date -u -d "$1" +%s 2>/dev/null || date -j -u -f '%Y-%m-%dT%H:%M:%SZ' "$1" +%s 2>/dev/null \
+    || { echo "date: cannot parse $1" >&2; return 1; }
+}
 plat_pkg_hint() {
   case $1 in
     wg) printf 'sudo apt-get install -y wireguard-tools' ;;

@@ -82,7 +82,14 @@ Invoke-Direct {
       $nx = if ($other) { (SetEnv PROTOCOL $other) + '; ' + (D connect) } else { 'Start-Sleep -Seconds 60; ' + $CMD }
       Fail $E_OTHER no-nodes "no live $PROTOCOL node found$(if ($other) { "; $other has live nodes" })" $nx none
     }
-    $pick = Get-CheapestUnder $nodes $priceCap
+    # a node's protocols mask can list several; client start has no protocol flag, so on such a node the NODE picks the
+    # protocol. Single-protocol nodes come first; a multi-protocol node only when none of those is at or under the cap
+    $single = @($nodes | Where-Object { Test-SingleProtocol $_ })
+    $pick = Get-CheapestUnder $single $priceCap
+    if (-not $pick) {
+      $pick = Get-CheapestUnder $nodes $priceCap
+      if ($pick) { Write-Note "warning: no single-protocol $PROTOCOL node at or under the cap; $($pick.address) lists several protocols and picks one itself (checked after start: protocol-mismatch)" }
+    }
     if (-not $pick) {
       $low = (@($nodes | ForEach-Object { Get-Price $_ } | Where-Object { $null -ne $_ } | Measure-Object -Minimum)).Minimum
       Fail $E_OPERATOR price-cap "cheapest $PROTOCOL node above the cap: $(Format-Tdvpn $low) tDVPN/GB (cap $(Format-Tdvpn $priceCap)); set MAX_PRICE=$(Format-Tdvpn $low)" `
@@ -91,6 +98,7 @@ Invoke-Direct {
     $node = $pick.address
   }
   $nodej = Read-Json (Invoke-Try none sentinel-dvpn @('node', 'show', $node)) 'node show'
+  if (-not (Test-SingleProtocol $nodej)) { Write-Note "warning: node $node lists several protocols (mask $($nodej.value.protocols)); it picks one itself (checked after start: protocol-mismatch)" }
   $uri = [string]$nodej.value.uri
   $price = Get-Price $nodej
   if ($null -eq $price) { Fail $E_OTHER node-gone "node $node has no price in its account" ((Unset NODE) + '; ' + (D connect)) none }
@@ -158,7 +166,7 @@ Invoke-Direct {
     $tapctl = Join-Path $PF 'OpenVPN\bin\tapctl.exe'
     $l = Invoke-Native $tapctl @('list')
     if ("$($l.out)$($l.err)" -notmatch 'OpenVPN Wintun') {
-      Invoke-Step $E_OTHER protocol-missing (D install) none $tapctl @('create', '--hwid', 'wintun', '--name', 'OpenVPN Wintun')
+      Invoke-Step $E_USAGE protocol-missing (Then (D install) $CMD) none $tapctl @('create', '--hwid', 'wintun', '--name', 'OpenVPN Wintun')
     }
   }
 
@@ -207,6 +215,18 @@ Invoke-Direct {
   $proxy = "$($so.session.proxy_endpoint)$($so.session.proxyEndpoint)"
   $script:MONEY_STATE = 'open'   # the session runs on a funded channel
 
+  # the protocol the session really runs (the node's handshake decides it): the start answer, else the session list
+  $run = [string]$so.session.service
+  if (-not $run) {
+    $sl = Read-Json (Invoke-Dclient open @('sessions', '--instance', $INSTANCE)) 'client sessions' open
+    $run = [string](@($sl.sessions) | Where-Object { $_ -and [string]$_.id -eq $session } | Select-Object -First 1).service
+  }
+  if ($run -and $run -ne $PROTOCOL) {
+    Fail $E_OTHER protocol-mismatch "node $node started a $run session, not $PROTOCOL (it lists several protocols and picks one itself)" `
+      (Then (D disconnect) (D refund)) open "A deposit is open in channel $channel`: $(D disconnect), then $(D refund '--yes') closes it. To get $PROTOCOL, connect without NODE= (single-protocol nodes come first)."
+  }
+  if (-not $run) { Write-Note "warning: the daemon did not name the session's protocol; reporting the one asked for, $PROTOCOL"; $run = $PROTOCOL }
+
   # --- 5. exit IP (proxy protocols: through the session's SOCKS port) ---
   Start-Sleep -Seconds 3
   $exitIp = Get-PublicIp 15
@@ -218,7 +238,7 @@ Invoke-Direct {
     Fail $E_OTHER tunnel-failed "exit IP is $exitIp (before: $beforeIp); traffic is not going through the node ($PROTOCOL$(if ($proxy) { ", proxy $proxy" }))" `
       (Then (D disconnect) (D refund)) open "A deposit is open in channel $channel`: $(D disconnect), then $(D refund '--yes') closes it."
   }
-  $extra = [ordered]@{ exitIp = $exitIp; beforeIp = $beforeIp; nodeIp = $nodeIp; node = $node; session = $session; channel = $channel; protocol = $PROTOCOL }
+  $extra = [ordered]@{ exitIp = $exitIp; beforeIp = $beforeIp; nodeIp = $nodeIp; node = $node; session = $session; channel = $channel; protocol = $run }
   if ($proxy) { $extra['proxy'] = $proxy }
   Out-Summary connect (D disconnect) $extra
   exit 0

@@ -2,7 +2,7 @@
 # ─── direct/macos/ci/walk.sh: the macOS standalone live proof on a GitHub Actions runner (desk-written) ───
 #
 # Runs ON the runner (macos-15, arm64), from the repo root, as the runner user (passwordless sudo).
-# Spends devnet money from the WALK_KEY wallet: one step at a time, >= 7 s between signing steps.
+# Spends devnet money from the WALK_KEY_MAC wallet: one step at a time, >= 7 s between signing steps.
 #
 #   KEYFILE=<0600 owner key file>  TO=<close-all address>  EV=<evidence dir>
 #   BUNDLE_DIR=<unpacked standalone-darwin-arm64>  or  BUNDLE_URL=<release dir with SHA256SUMS>
@@ -31,6 +31,12 @@ EV=${EV:-evidence}
 PROTOCOLS=${PROTOCOLS:-wireguard amneziawg openvpn v2ray xray hysteria2}
 CLOSE_WAIT_MAX=${CLOSE_WAIT_MAX:-9000}
 TX_GAP=${TX_GAP:-7}
+# money per session, fixed so the wallet ask does not depend on live prices (as the Windows lane): one 10 tDVPN
+# deposit (a 100 MB block up to 100 tDVPN/GB, connect.sh's MIN_ESCROW rule), nodes capped at 100 tDVPN/GB
+# (connect.sh still takes the cheapest under it), grant cap 100 tDVPN for all 6 sessions. Base units (6 decimals).
+WALK_ESCROW=${WALK_ESCROW:-10000000}
+WALK_ALLOWANCE=${WALK_ALLOWANCE:-100000000}
+WALK_MAX_PRICE=${WALK_MAX_PRICE:-100}
 [ -n "${BUNDLE_DIR:-}${BUNDLE_URL:-}" ] || { echo "set BUNDLE_DIR or BUNDLE_URL" >&2; exit 3; }
 [ "$(stat -f %Lp "$KEYFILE")" = 600 ] || { echo "KEYFILE must be mode 600" >&2; exit 3; }
 mkdir -p "$EV"; : > "$EV/steps.jsonl"; rm -f "$EV/.closed"
@@ -88,7 +94,7 @@ if [ "$RC" = 0 ] && [ "$MODE" = walk ]; then
   # ─── 3. the walk: the first protocol in full, then connect + disconnect for the rest ───
   FIRST=1
   for p in $PROTOCOLS; do
-    step "connect-$p" 1 env PROTOCOL="$p" sh direct/connect.sh --yes
+    step "connect-$p" 1 env PROTOCOL="$p" ESCROW="$WALK_ESCROW" ALLOWANCE="$WALK_ALLOWANCE" MAX_PRICE="$WALK_MAX_PRICE" sh direct/connect.sh --yes
     if [ "$RC" = 0 ]; then
       printf '%s\n' "$LAST" | jq -c --arg p "$p" '{protocol: $p, beforeIp, exitIp, nodeIp, node, session, channel}' >> "$EV/ips.jsonl" 2>/dev/null \
         || echo "{\"protocol\":\"$p\",\"note\":\"no JSON\"}" >> "$EV/ips.jsonl"
