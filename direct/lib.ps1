@@ -502,13 +502,29 @@ function Get-ActiveSession([string]$m = 'none') {
 # --- network ---
 # Get-PublicIp [seconds] [socks host:port]: this box's public IPv4, or "unknown" (an error page is never an address)
 function Get-PublicIp([int]$sec = 10, [string]$socks = '') {
-  $url = if ($env:IPIFY_URL) { $env:IPIFY_URL } else { 'https://api.ipify.org' }
-  $argv = @('-s', '-4', '-m', "$sec")
-  if ($socks) { $argv += @('--socks5-hostname', $socks) }
-  $r = Invoke-Native curl ($argv + @($url))
-  $ip = "$($r.out)".Trim()
-  if ($ip -match '^([0-9]{1,3}\.){3}[0-9]{1,3}$') { return $ip }
+  # api.ipify.org, then https://ifconfig.me/ip when ipify gives no address (a throttled or error page). IPIFY_URL: only that URL
+  $urls = if ($env:IPIFY_URL) { @($env:IPIFY_URL) } else { @('https://api.ipify.org', 'https://ifconfig.me/ip') }
+  foreach ($url in $urls) {
+    $argv = @('-s', '-4', '-m', "$sec")
+    if ($socks) { $argv += @('--socks5-hostname', $socks) }
+    $r = Invoke-Native curl ($argv + @($url))
+    $ip = "$($r.out)".Trim()
+    if ($ip -match '^([0-9]{1,3}\.){3}[0-9]{1,3}$') { return $ip }
+    Write-Note "public IP: no address from $url"
+  }
   return 'unknown'
+}
+# Get-ExitIp <before> [socks]: the exit IP after a session starts. Up to 3 reads, 5 s apart, until one gives an address
+# other than <before> (a tunnel or proxy that needs a few more seconds, or one throttled read, must not end as
+# tunnel-failed with a deposit open). A proxy session reads through the proxy every time. Returns the last read
+function Get-ExitIp([string]$before, [string]$socks = '') {
+  $ip = 'unknown'
+  for ($n = 1; $n -le 3; $n++) {
+    $ip = Get-PublicIp 10 $socks
+    if ($ip -ne 'unknown' -and $ip -ne $before) { break }
+    if ($n -lt 3) { Write-Note "exit IP read $n of 3: $ip (before: $before); reading again in 5 s"; Start-Sleep -Seconds 5 }
+  }
+  return $ip
 }
 # Invoke-SolRpc <json>: one JSON-RPC call to NODE_RPC, the parsed reply or $null (the caller codes the failure)
 function Invoke-SolRpc([string]$body) {

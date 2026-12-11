@@ -198,7 +198,7 @@ Invoke-Direct {
       if (-not (Test-RpcBusy $r1.err)) { Invoke-Classify (Get-Squash $r1.err) unclear }
       Write-Note 'RPC busy (429) on client start: checking for a channel, then retrying once in 30 s'
       Start-Sleep -Seconds 30
-      $chs2 = @(Read-Json (Invoke-Try none sentinel-dvpn @('channel', 'search', '--owner', $owner, '--node', $node)) 'channel search' unclear | Where-Object { $_ })
+      $chs2 = @(Read-Json (Invoke-Try unclear sentinel-dvpn @('channel', 'search', '--owner', $owner, '--node', $node)) 'channel search' unclear | Where-Object { $_ })
       $opened = [string](@($chs2 | Where-Object { $_.value.status -eq 0 }) | Select-Object -First 1).address
       if ($opened) {
         Write-Note "the first try opened channel $opened; reusing it"
@@ -217,9 +217,13 @@ Invoke-Direct {
 
   # the protocol the session really runs (the node's handshake decides it): the start answer, else the session list
   $run = [string]$so.session.service
-  if (-not $run) {
+  # the session list fills what the start answer left out: the protocol, and the SOCKS endpoint of a V2Ray/Xray session
+  $needProxy = (-not $proxy -and $PROTOCOL -in 'v2ray', 'xray')
+  if (-not $run -or $needProxy) {
     $sl = Read-Json (Invoke-Dclient open @('sessions', '--instance', $INSTANCE)) 'client sessions' open
-    $run = [string](@($sl.sessions) | Where-Object { $_ -and [string]$_.id -eq $session } | Select-Object -First 1).service
+    $entry = @($sl.sessions) | Where-Object { $_ -and [string]$_.id -eq $session } | Select-Object -First 1
+    if (-not $run -and $entry) { $run = [string]$entry.service }
+    if ($needProxy -and $entry) { $proxy = "$($entry.proxy_endpoint)$($entry.proxyEndpoint)" }
   }
   if ($run -and $run -ne $PROTOCOL) {
     Fail $E_OTHER protocol-mismatch "node $node started a $run session, not $PROTOCOL (it lists several protocols and picks one itself)" `
@@ -229,11 +233,8 @@ Invoke-Direct {
 
   # --- 5. exit IP (proxy protocols: through the session's SOCKS port) ---
   Start-Sleep -Seconds 3
-  $exitIp = Get-PublicIp 15
-  if ($proxy -and ($exitIp -eq $beforeIp -or $exitIp -eq 'unknown')) {
-    Write-Note "the session is a SOCKS proxy at $proxy; checking the exit IP through it"
-    $exitIp = Get-PublicIp 15 $proxy
-  }
+  if ($proxy) { Write-Note "the session is a SOCKS proxy at $proxy; every exit IP read goes through it" }
+  $exitIp = Get-ExitIp $beforeIp $proxy   # up to 3 reads, 5 s apart
   if ($exitIp -eq $beforeIp -or $exitIp -eq 'unknown') {
     Fail $E_OTHER tunnel-failed "exit IP is $exitIp (before: $beforeIp); traffic is not going through the node ($PROTOCOL$(if ($proxy) { ", proxy $proxy" }))" `
       (Then (D disconnect) (D refund)) open "A deposit is open in channel $channel`: $(D disconnect), then $(D refund '--yes') closes it."

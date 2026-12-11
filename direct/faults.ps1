@@ -36,6 +36,9 @@ $FX = Join-Path $env:TEMP ('fx-' + [guid]::NewGuid().ToString('N').Substring(0, 
 $LOG = if ($env:LOG) { $env:LOG } else { 'faults-' + [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ') + '.log' }   # LOG=<path>: where the log goes (CI evidence)
 $script:PASS = 0; $script:FAILN = 0
 $RPCU = if ($env:RPC_URL) { $env:RPC_URL } else { 'https://api.devnet.solana.com' }
+# a shell opened before install.ps1 lacks the kit's bin folder on its PATH (install puts it on the machine PATH)
+$kitBin = Join-Path $(if ($env:KIT_DIR) { $env:KIT_DIR } else { Join-Path $env:ProgramFiles 'Agentic Privacy' }) 'bin'
+if ((Test-Path -LiteralPath $kitBin) -and (($env:PATH -split ';') -notcontains $kitBin)) { $env:PATH = "$env:PATH;$kitBin" }
 foreach ($tool in 'sentinel-dvpn', 'sentinel-dvpnd') {
   if (-not (Get-Command $tool -CommandType Application -ErrorAction SilentlyContinue)) {
     [Console]::Error.WriteLine("$tool not found on PATH: run install.ps1 first")
@@ -94,7 +97,7 @@ $all = $args -join ' '; $body = ''
 foreach ($a in $args) { if ("$a".StartsWith('@') -and (Test-Path -LiteralPath "$a".Substring(1))) { $body = [System.IO.File]::ReadAllText("$a".Substring(1)) } }
 if ($body -match 'sendTransaction') { if ($env:FX_CURL_SEND) { [Console]::Out.WriteLine($env:FX_CURL_SEND) } else { [Console]::Out.WriteLine('{"error":{"message":"faults shim: send blocked"}}') }; exit 0 }
 if ($body -match 'getSignatureStatuses' -and $env:FX_CURL_STATUS) { [Console]::Out.WriteLine($env:FX_CURL_STATUS); exit 0 }
-if ($all -match 'ipify' -and $env:FX_IPIFY) { [Console]::Out.WriteLine($env:FX_IPIFY); exit 0 }
+if ($all -match 'ipify|ifconfig\.me' -and $env:FX_IPIFY) { [Console]::Out.WriteLine($env:FX_IPIFY); exit 0 }
 if ($env:FX_REL -and $all -match 'https://fx\.invalid/(\S+)') {
   $src = Join-Path $env:FX_REL $Matches[1]; $o = [array]::IndexOf($args, '-o')
   if (-not (Test-Path -LiteralPath $src)) { [Console]::Error.WriteLine("curl: (22) The requested URL returned error: 404"); exit 22 }

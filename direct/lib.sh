@@ -59,17 +59,35 @@ carry() {
   esac
 }
 
-# public_ip [seconds]: this box's public IPv4 (api.ipify.org), or "unknown". Only a dotted IPv4 is taken: an
-# error or rate-limit page is never an address (connect.sh's tunnel check compares it, and it goes into JSON raw).
-# public_ip [seconds] [socks host:port]: the IPv4 traffic leaves from, or "unknown". With a SOCKS endpoint (a V2Ray /
-# Xray session: no system tunnel, a local proxy only) the address is read through that proxy.
+# public_ip [seconds] [socks host:port]: the IPv4 traffic leaves from, or "unknown". api.ipify.org first; when it
+# gives no address (down, rate-limited, an error page), ifconfig.me once. Only a dotted IPv4 is taken: a page is
+# never an address (connect.sh compares it, and it goes into JSON raw). With a SOCKS endpoint (a V2Ray / Xray
+# session: no system tunnel, a local proxy only) both are read through that proxy.
 public_ip() {
-  if [ -n "${2:-}" ]; then
-    pi=$(curl -s -4 -m "${1:-10}" --socks5-hostname "$2" https://api.ipify.org 2>/dev/null) || pi=""
-  else
-    pi=$(curl -s -4 -m "${1:-10}" https://api.ipify.org 2>/dev/null) || pi=""
-  fi
-  if printf '%s' "$pi" | grep -Eqx '([0-9]{1,3}[.]){3}[0-9]{1,3}'; then echo "$pi"; else echo unknown; fi
+  for pi_url in https://api.ipify.org https://ifconfig.me/ip; do
+    if [ -n "${2:-}" ]; then
+      pi=$(curl -s -4 -m "${1:-10}" --socks5-hostname "$2" "$pi_url" 2>/dev/null) || pi=""
+    else
+      pi=$(curl -s -4 -m "${1:-10}" "$pi_url" 2>/dev/null) || pi=""
+    fi
+    if printf '%s' "$pi" | grep -Eqx '([0-9]{1,3}[.]){3}[0-9]{1,3}'; then echo "$pi"; return 0; fi
+    echo "public IP: no address from $pi_url" >&2
+  done
+  echo unknown
+}
+# exit_ip <before> [socks host:port]: the exit IP after a session starts. Up to 3 reads, 5 s apart, until one gives
+# an address other than <before>: a tunnel or proxy that needs a few more seconds, or one throttled read, must not
+# end as tunnel-failed with a deposit open. Prints the last read (unknown or <before> after 3 failed reads).
+exit_ip() {
+  ei_n=1
+  while :; do
+    ei_ip=$(public_ip 10 "${2:-}")
+    if [ "$ei_ip" != unknown ] && [ "$ei_ip" != "$1" ]; then break; fi
+    [ "$ei_n" -lt 3 ] || break
+    echo "exit IP read $ei_n of 3: $ei_ip (before: $1); reading again in 5 s" >&2
+    sleep 5; ei_n=$((ei_n + 1))
+  done
+  printf '%s\n' "$ei_ip"
 }
 
 # summary <ok> <step> <next> [extra json fields without braces]

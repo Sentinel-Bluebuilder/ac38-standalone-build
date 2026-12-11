@@ -210,7 +210,8 @@ else
     is_rpc_busy "$ERR1" || classify "$(squash "$ERR1")" unclear
     echo "RPC busy (429) on client start: checking for a channel, then retrying once in 30 s" >&2
     sleep 30
-    OPENED=$(try none sentinel-dvpn channel search --owner "$OWNER" --node "$NODE" \
+    # the first try may have opened a deposit: a failure of this read is money unclear, not none
+    OPENED=$(try unclear sentinel-dvpn channel search --owner "$OWNER" --node "$NODE" \
       | jq -r '[.[] | select(.value.status == 0)][0].address // empty')
     if [ -n "$OPENED" ]; then
       echo "the first try opened channel $OPENED; reusing it" >&2
@@ -243,10 +244,10 @@ sleep 3
 PROXY=$(session_proxy "$(echo "$OUT" | jq -c '.session // {}')")
 case $PROXY:$PROTO_RUN in :v2ray|:xray) PROXY=$(session_proxy "$(try open dclient sessions --instance "$INSTANCE" | jq -c --arg s "$SESSION" '[.sessions[]? | select(.id == $s)][0] // {}')") ;; esac   # only the proxy protocols ask the session list
 [ -z "$PROXY" ] || echo "the session is a SOCKS proxy at $PROXY (no system tunnel): reading the exit IP through it" >&2
-EXIT_IP=$(public_ip 15 "$PROXY")
+EXIT_IP=$(exit_ip "$BEFORE_IP" "$PROXY")   # up to 3 reads, 5 s apart
 PJ=""; [ -z "$PROXY" ] || PJ="\"proxy\":\"$PROXY\","
 if [ "$EXIT_IP" = "$BEFORE_IP" ] || [ "$EXIT_IP" = unknown ]; then
-  fail "$E_OTHER" tunnel-failed "exit IP is $EXIT_IP (before: $BEFORE_IP); traffic is not going through the node${PROXY:+ (through the proxy $PROXY)}" \
+  fail "$E_OTHER" tunnel-failed "exit IP is $EXIT_IP (before: $BEFORE_IP); traffic is not going through the node${PROXY:+ (through the proxy $PROXY)} after 3 reads" \
     "sh direct/disconnect.sh && sh direct/refund.sh" open "A deposit is open in channel $CHANNEL: sh direct/disconnect.sh, then sh direct/refund.sh --yes closes it."
 fi
 summary true connect "sh direct/disconnect.sh" "\"protocol\":\"$PROTO_RUN\",$PJ\"exitIp\":\"$EXIT_IP\",\"beforeIp\":\"$BEFORE_IP\",\"nodeIp\":\"$NODE_IP\",\"node\":\"$NODE\",\"session\":\"$SESSION\",\"channel\":\"$CHANNEL\""

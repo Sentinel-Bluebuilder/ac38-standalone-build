@@ -109,7 +109,7 @@ for a in "$@"; do
     *sendTransaction*) [ -n "${FX_CURL_SEND:-}" ] && { printf '%s\n' "$FX_CURL_SEND"; exit 0; }
                        echo '{"error":{"message":"faults shim: send blocked"}}'; exit 0 ;;
     *getSignatureStatuses*) [ -n "${FX_CURL_STATUS:-}" ] && { printf '%s\n' "$FX_CURL_STATUS"; exit 0; } ;;
-    *api.ipify.org*) [ -n "${FX_IPIFY:-}" ] && { printf '%s\n' "$FX_IPIFY"; exit 0; } ;;   # an error page, not an IP
+    *api.ipify.org*|*ifconfig.me*) [ -n "${FX_IPIFY:-}" ] && { printf '%s\n' "$FX_IPIFY"; exit 0; } ;;   # both IP echoes   # an error page, not an IP
   esac
 done
 exec /usr/bin/curl "$@"
@@ -451,6 +451,10 @@ sj  status-ip-page   '.connected == true and .exitIp == null' FX_MATCH='client s
 ok_case help-status      0 ''         sh direct/status.sh --help
 fx  usage-status-flag    usage        sh direct/status.sh --yes   # look only: even --yes is refused (there is nothing to confirm)
 fx  tunnel-failed        tunnel-failed FX_START_OUT='{"session":{"id":"fx-s","channel":"FaultsShimChannel"}}' sh direct/connect.sh --yes
+# tunnel-failed only after 3 exit-IP reads (a slow tunnel or one throttled read must not leave a deposit open)
+n=$(awk '/exit IP read [12] of 3/ { c++ } END { print c + 0 }' "$FX/tunnel-failed.err")
+if [ "$n" = 2 ]; then PASS=$((PASS + 1)); v=PASS; else FAILN=$((FAILN + 1)); v="FAIL: $n retry lines, want 2"; fi
+printf '%-22s %s retry lines | %s\n' exit-ip-retries "$n" "$v" | tee -a "$LOG"
 ok_case tunnel-cleanup   0 ''         sh direct/disconnect.sh
 # a node that lists several protocols picks one itself: a session on another protocol is protocol-mismatch (money open)
 fx  protocol-mismatch    protocol-mismatch FX_START_OUT='{"session":{"id":"fx-s","channel":"FaultsShimChannel","service":"v2ray"}}' sh direct/connect.sh --yes

@@ -77,7 +77,7 @@ try { if ($d) {
   try {
     if ($sp) { $env:PATH = $sp }
     $ErrorActionPreference = 'Continue'   # PS 5.1: a native exe writing to stderr under 2>&1 would otherwise throw
-    $out = & $dPath doctor --instance c1 2>&1 | Out-String
+    $out = & $dPath doctor --instance c1 2>$null | Out-String   # stdout only: the rows (stderr holds "preflight failed: grant")
   } finally { $env:PATH = $old; $ErrorActionPreference = $eap }
   [System.IO.File]::WriteAllText($doc, "service PATH: $sp`n$out", $utf8)
   $i = $out.IndexOf('[')

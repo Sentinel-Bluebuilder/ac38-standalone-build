@@ -32,8 +32,8 @@ Invoke-Direct {
     exit 0
   }
   $proxy = "$($s.proxy_endpoint)$($s.proxyEndpoint)"
-  $ip = Get-PublicIp 10
-  if ($proxy -and $ip -ne 'unknown') { $pip = Get-PublicIp 10 $proxy; if ($pip -ne 'unknown') { $ip = $pip } }
+  # a proxy session: the exit IP is what goes through the proxy, read whatever the direct read gave
+  $ip = if ($proxy) { Get-PublicIp 10 $proxy } else { Get-PublicIp 10 }
   function Jv($v) { if ($v -and "$v" -ne 'unknown') { return "$v" } return $null }
   Out-Line ([ordered]@{ ok = $true; step = 'status'; connected = $true; session = (Jv $s.id); node = (Jv $s.node); protocol = (Jv $s.service)
       channel = (Jv $s.channel); exitIp = (Jv $ip); next = ((Get-Carry (D disconnect)) + '  # only if this run started the session')
