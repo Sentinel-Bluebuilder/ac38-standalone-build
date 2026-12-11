@@ -131,12 +131,14 @@ fail() {
 # need <tool>: tool-missing (exit 3) whose next installs exactly that tool (plat_pkg_hint: an apt line on Linux;
 # the Sentinel binaries: install.sh again)
 need() {
-  command -v "$1" >/dev/null 2>&1 && return 0
+  # on PATH AND usable (plat_tool_ok: macOS refuses /usr/bin/python3 when it is only the Command Line Tools stub)
+  command -v "$1" >/dev/null 2>&1 && plat_tool_ok "$1" && return 0
   case $1 in
     sentinel-dvpn|sentinel-dvpnd) nd_next="sudo sh direct/install.sh" ;;
     *) nd_next=$(plat_pkg_hint "$1") ;;
   esac
-  fail "$E_USAGE" tool-missing "$1 not found on PATH" "$nd_next"
+  if command -v "$1" >/dev/null 2>&1; then nd_why="$1 at $(command -v "$1") is not usable here"; else nd_why="$1 not found on PATH"; fi
+  fail "$E_USAGE" tool-missing "$nd_why" "$nd_next"
 }
 
 # ─── platform layer: every OS-specific command lives in a plat_* function ───
@@ -312,6 +314,7 @@ plat_resolve_ipv4() { getent ahostsv4 "$1" | awk 'NR==1{print $1}'; }
 plat_mode() { stat -c %a "$1"; }
 plat_b64() { base64 -w0; }
 plat_shred() { shred -u "$1"; }   # a temporary copy of a secret key: overwrite, then delete
+plat_tool_ok() { return 0; }   # Linux: on PATH is usable
 plat_pkg_hint() {
   case $1 in
     wg) printf 'sudo apt-get install -y wireguard-tools' ;;

@@ -1,0 +1,65 @@
+# direct/windows/ci/windows-static.yml: the Windows standalone static proof (owner AC-SA-WIN; the LEAD installs it as
+# .github/workflows/windows-static.yml in the run repo, next to the whole direct/ tree and docs/DIRECT-REFERENCE.md).
+# No secret, no money: parse + ASCII of every .ps1, soltx RFC 8032 test 1, install.ps1 from the bundle, the daemon's
+# doctor rows for all 6 protocols, faults.ps1 (every send blocked by its shims).
+# The bundle comes from EITHER a workflow artifact of this repo (bundle_run_id + bundle_artifact) OR a release
+# directory URL (bundle_url: SHA256SUMS + standalone-windows-amd64.zip).
+name: windows-static
+
+on:
+  workflow_dispatch:
+    inputs:
+      bundle_url:
+        description: 'release dir with SHA256SUMS + standalone-windows-amd64.zip (leave empty to use an artifact)'
+        default: ''
+      bundle_run_id:
+        description: 'run id that uploaded the unpacked bundle artifact (when bundle_url is empty)'
+        default: ''
+      bundle_artifact:
+        description: 'artifact name of the unpacked bundle'
+        default: 'standalone-windows-amd64'
+
+permissions:
+  contents: read
+  actions: read   # download an artifact of another run in this repo
+
+jobs:
+  static:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: powershell   # Windows PowerShell 5.1: the version the scripts must run on
+    env:
+      EV: ${{ github.workspace }}\evidence-static
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: bundle from artifact
+        if: inputs.bundle_url == ''
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.bundle_artifact }}
+          run-id: ${{ inputs.bundle_run_id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}\bundle
+      - name: static
+        env:
+          BUNDLE_URL: ${{ inputs.bundle_url }}
+        run: |
+          if (-not $env:BUNDLE_URL) { $env:BUNDLE_DIR = Join-Path $env:RUNNER_TEMP 'bundle'; Remove-Item Env:\BUNDLE_URL -ErrorAction Ignore }
+          & "$PSHOME\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File direct\windows\ci\static.ps1
+          exit $LASTEXITCODE
+      - name: summary
+        if: always()
+        run: |
+          $r = Join-Path $env:EV 'RESULT.md'
+          if (Test-Path $r) { Get-Content $r | Add-Content $env:GITHUB_STEP_SUMMARY -Encoding utf8 } else { Add-Content $env:GITHUB_STEP_SUMMARY 'no RESULT.md' }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: standalone-windows-static-evidence
+          path: ${{ github.workspace }}\evidence-static
+          if-no-files-found: warn
+          retention-days: 90

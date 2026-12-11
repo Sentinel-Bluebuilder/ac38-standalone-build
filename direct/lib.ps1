@@ -576,12 +576,51 @@ function Get-ProtocolProgram([string]$p) {
     'hysteria2' { return (Join-Path $KIT_BIN 'hysteria2\hysteria2.exe') }
   }
 }
-# Assert-Protocol: protocol-missing (exit 3) when the program for PROTOCOL is not installed; next = install
+# Get-SvcPath: the PATH install.ps1 writes into the service (UPSTREAM-GAPS #18); the doctor check runs with it
+function Get-SvcPath {
+  $sys = $env:SystemRoot
+  $dirs = @('v2ray', 'xray', 'hysteria2' | ForEach-Object { Join-Path $KIT_BIN $_ })
+  $dirs += @((Join-Path $PF 'WireGuard'), (Join-Path $PF 'AmneziaWG'), (Join-Path $PF 'OpenVPN\bin'), $KIT_BIN)
+  $dirs += @("$sys\System32", $sys, "$sys\System32\Wbem", "$sys\System32\WindowsPowerShell\v1.0")
+  return ($dirs -join ';')
+}
+# Get-DoctorGaps <protocol...>: the daemon's own view (sentinel-dvpnd doctor, run with the service PATH). Returns
+# @{ rows = <bool: the doctor printed JSON rows>; gaps = @('<protocol>: <detail>', ...) } for the listed protocols.
+# doctor exits non-zero before the grant exists ("preflight failed: grant") yet prints its rows first: read whatever the exit
+function Get-DoctorGaps([string[]]$want) {
+  $res = @{ rows = $false; gaps = @() }
+  $d = Get-Command sentinel-dvpnd -ErrorAction SilentlyContinue
+  if (-not $d) { Write-Note 'doctor: sentinel-dvpnd not on PATH'; return $res }
+  $sp = Get-SvcPath
+  Write-Cmd "`$env:PATH='$sp'; sentinel-dvpnd doctor --instance $INSTANCE"
+  $old = $env:PATH
+  try { $env:PATH = $sp; $r = Invoke-Native $d.Source @('doctor', '--instance', $INSTANCE) } finally { $env:PATH = $old }
+  if ($r.code -ne 0) { Write-Note "doctor exited $($r.code) (expected before the grant exists); reading its rows" }
+  $txt = "$($r.out)"
+  $i = $txt.IndexOf('[')
+  if ($i -lt 0) { Write-Note 'doctor printed no rows'; return $res }
+  try { $rows = @($txt.Substring($i) | ConvertFrom-Json) } catch { Write-Note "doctor rows are not JSON: $($_.Exception.Message)"; return $res }
+  $res.rows = $true
+  foreach ($row in $rows) {
+    if ("$($row.name)" -notmatch '^service_(binaries|userspace)_(.+)$') { continue }
+    $p = $Matches[2]
+    if ($want -contains $p) { $res.gaps += "${p}: $($row.detail)" }
+  }
+  return $res
+}
+# Assert-Protocol: protocol-missing (exit 3, money none) when the daemon cannot run PROTOCOL here. Two layers, as lib.sh:
+#   1. the program file (cheap, no daemon); 2. the daemon's doctor rows service_binaries_<p> / service_userspace_<p>.
+#   No doctor rows (a busy RPC) does not block: a failed session start is classified as protocol-missing too.
 function Assert-Protocol([string]$p = $PROTOCOL) {
+  $nx = Then (D install) $CMD
   $exe = Get-ProtocolProgram $p
   if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
-    Fail $E_USAGE protocol-missing "the $p program is not installed ($exe not found)" (D install) none
+    Fail $E_USAGE protocol-missing "the $p program is not installed ($exe not found). Nothing was signed" $nx none
   }
+  $g = Get-DoctorGaps @($p)
+  if (-not $g.rows) { Write-Note 'protocol check: the daemon''s own check is skipped (no doctor rows)'; return }
+  if ($g.gaps.Count) { Fail $E_USAGE protocol-missing "the daemon cannot run $($g.gaps -join '; '). Nothing was signed" $nx none }
+  Write-Note "protocol ${p}: the daemon finds its programs"
 }
 
 # --- routes: the node and the remote-session client stay outside the tunnel ---
@@ -601,6 +640,8 @@ function Get-DefaultRoute {
 function Get-GuardIps {
   $ips = @()
   if ($env:SSH_CONNECTION) { $ips += ($env:SSH_CONNECTION -split ' ')[0] }
+  # GUARD_IPS='a.b.c.d e.f.g.h': more IPv4 hosts kept outside the tunnel (a CI runner's own control connections)
+  if ($env:GUARD_IPS) { $ips += @($env:GUARD_IPS -split '[\s,]+' | Where-Object { $_ }) }
   foreach ($c in @(Get-NetTCPConnection -State Established -ErrorAction SilentlyContinue | Where-Object { $_.LocalPort -in 22, 3389, 5985, 5986 })) {
     $ips += $c.RemoteAddress
   }

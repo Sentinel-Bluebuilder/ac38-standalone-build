@@ -1,0 +1,115 @@
+# direct/windows/ci/windows-walk.yml: the Windows standalone live proof (owner AC-SA-WIN; the LEAD installs it as
+# .github/workflows/windows-walk.yml in the run repo, next to the whole direct/ tree and docs/DIRECT-REFERENCE.md).
+# Spends devnet money from the WALK_KEY_WIN secret (set by the LEAD from the key file; nobody else sees it).
+# The bundle comes from EITHER a workflow artifact of this repo (bundle_run_id + bundle_artifact) OR a release
+# directory URL (bundle_url). The 2 h channel-close grace is waited out inside the job (timeout 300 min).
+# The runner's link to GitHub is kept outside every tunnel (walk.ps1: GUARD_IPS + egress checks; kill_switch 'off').
+name: windows-walk
+
+on:
+  workflow_dispatch:
+    inputs:
+      to:
+        description: 'close-all address (where both keys are swept at the end)'
+        required: true
+      bundle_url:
+        description: 'release dir with SHA256SUMS + standalone-windows-amd64.zip (leave empty to use an artifact)'
+        default: ''
+      bundle_run_id:
+        description: 'run id that uploaded the unpacked bundle artifact (when bundle_url is empty)'
+        default: ''
+      bundle_artifact:
+        description: 'artifact name of the unpacked bundle'
+        default: 'standalone-windows-amd64'
+      protocols:
+        description: 'protocols, the first gets the full walk'
+        default: 'wireguard amneziawg openvpn v2ray xray hysteria2'
+      faults:
+        description: 'run direct\faults.ps1 (1 or 0)'
+        default: '1'
+
+permissions:
+  contents: read
+  actions: read   # download an artifact of another run in this repo
+
+concurrency:
+  group: windows-walk   # one wallet: never two walks at once
+  cancel-in-progress: false
+
+jobs:
+  walk:
+    runs-on: windows-2022
+    timeout-minutes: 300
+    defaults:
+      run:
+        shell: powershell   # Windows PowerShell 5.1
+    env:
+      KEYFILE: ${{ runner.temp }}\walk-key\owner.json
+      EV: ${{ github.workspace }}\evidence
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: bundle from artifact
+        if: inputs.bundle_url == ''
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.bundle_artifact }}
+          run-id: ${{ inputs.bundle_run_id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}\bundle
+      - name: key file (ACL = runner user + SYSTEM + Administrators, never printed)
+        env:
+          WALK_KEY: ${{ secrets.WALK_KEY_WIN }}
+        run: |
+          if (-not $env:WALK_KEY) { Write-Host 'secret WALK_KEY_WIN is empty'; exit 1 }
+          $dir = Split-Path -Parent $env:KEYFILE
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+          & icacls.exe $dir /inheritance:r /grant:r "*${me}:(OI)(CI)F" '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null
+          if ($LASTEXITCODE -ne 0) { Write-Host "icacls on the key folder failed ($LASTEXITCODE)"; exit 1 }
+          [System.IO.File]::WriteAllText($env:KEYFILE, $env:WALK_KEY, (New-Object System.Text.UTF8Encoding($false)))
+          & icacls.exe $env:KEYFILE /inheritance:r /grant:r "*${me}:F" '*S-1-5-18:F' '*S-1-5-32-544:F' | Out-Null
+          if ($LASTEXITCODE -ne 0) { Write-Host "icacls on the key file failed ($LASTEXITCODE)"; exit 1 }
+          Write-Host "key file written ($((Get-Item $env:KEYFILE).Length) bytes)"
+      - name: walk
+        env:
+          TO: ${{ inputs.to }}
+          BUNDLE_URL: ${{ inputs.bundle_url }}
+          PROTOCOLS: ${{ inputs.protocols }}
+          FAULTS: ${{ inputs.faults }}
+        run: |
+          if (-not $env:BUNDLE_URL) { $env:BUNDLE_DIR = Join-Path $env:RUNNER_TEMP 'bundle'; Remove-Item Env:\BUNDLE_URL -ErrorAction Ignore }
+          & "$PSHOME\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File direct\windows\ci\walk.ps1
+          exit $LASTEXITCODE
+      - name: summary
+        if: always()
+        run: |
+          $r = Join-Path $env:EV 'RESULT.md'
+          if (Test-Path $r) { Get-Content $r | Add-Content $env:GITHUB_STEP_SUMMARY -Encoding utf8 } else { Add-Content $env:GITHUB_STEP_SUMMARY 'no RESULT.md' }
+      - name: stop any session and the service (always)
+        if: always()
+        run: |
+          & "$PSHOME\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File direct\disconnect.ps1 | Out-Null
+          if ($LASTEXITCODE -ne 0) { Write-Host "disconnect exit ${LASTEXITCODE}: nothing to stop or it failed (see evidence)" }
+          $s = Get-Service -Name 'sentinel-dvpnd$c1' -ErrorAction SilentlyContinue
+          if ($s -and $s.Status -ne 'Stopped') { Stop-Service -Name 'sentinel-dvpnd$c1' -Force } else { Write-Host 'service was not running' }
+      - name: delete the key (always)
+        if: always()
+        run: |
+          foreach ($k in $env:KEYFILE, (Join-Path $env:USERPROFILE '.sentinel-dvpn\keys\owner.json')) {
+            if (Test-Path -LiteralPath $k) {
+              $n = (Get-Item -LiteralPath $k).Length
+              [System.IO.File]::WriteAllBytes($k, (New-Object byte[] $n))
+              Remove-Item -LiteralPath $k -Force
+              Write-Host "deleted $k"
+            } else { Write-Host "no key at $k" }
+          }
+          if (Test-Path -LiteralPath $env:KEYFILE) { Write-Host 'KEY FILE STILL PRESENT'; exit 1 }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: standalone-windows-evidence
+          path: ${{ github.workspace }}\evidence
+          if-no-files-found: warn
+          retention-days: 90

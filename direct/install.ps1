@@ -1,15 +1,15 @@
 # --- direct\install.ps1: install the Agentic Privacy client kit on Windows (no app), all 6 protocols ---
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File direct\install.ps1      # the release bundle, checked
-#   $env:BUNDLE='C:\dl\standalone-windows-amd64.zip'; $env:BUNDLE_SHA256='<from the release SHA256SUMS>'   # offline
+#   $env:BUNDLE_DIR='C:\dl\standalone-windows-amd64'; powershell ... -File direct\install.ps1   # unpacked, offline
 #   $env:KEYFILE='C:\keys\owner.json'; powershell -NoProfile -ExecutionPolicy Bypass -File direct\install.ps1
 #
 # Run it from an administrator PowerShell (5.1 or 7). Each command is printed before it runs; safe to run again.
 # What it does, in order:
 #   0. KEYFILE=<path>: use an owner key file you already have (checked before anything is installed: a 64-number
 #      Solana keypair array that no other account can read); copied to %USERPROFILE%\.sentinel-dvpn\keys\owner.json
-#   1. the bundle standalone-windows-amd64.zip (release direct-v2; contract "Bundles"): its SHA-256 from BUNDLE_SHA256
-#      or the release SHA256SUMS, then every inner file against its own SHA256SUMS (a file missing, differing or
+#   1. the bundle standalone-windows-amd64.zip (release direct-v2, or BUNDLE_URL; contract "Bundles"): its SHA-256 from
+#      the release SHA256SUMS (or BUNDLE_DIR, unpacked), then every inner file against its own SHA256SUMS (a file missing, differing or
 #      unlisted refuses the install). bin\ (patched sentinel-dvpnd, sentinel-dvpn CLI, pipe-bridge) goes to
 #      %ProgramFiles%\Agentic Privacy\bin (on the machine PATH); v2ray\, xray\, hysteria2\ under it
 #   2. the driver programs from the bundle's deps\, also pinned here by SHA-256 + Authenticode signer (the same as
@@ -24,7 +24,7 @@
 #      restart on failure, and its own PATH with bin\v2ray, bin\xray, bin\hysteria2 (UPSTREAM-GAPS #18).
 #      Not started here: the daemon refuses to start until the grant exists; connect.ps1 starts it
 #   7. adds you to the sentinel-dvpn group, so a non-admin shell can read the daemon (status.ps1) after a new sign-in
-# Env: BUNDLE, BUNDLE_SHA256, RELEASE_URL, KEYFILE, OWNER, KILL_SWITCH=on, INSTANCE (default c1), KIT_DIR (default
+# Env: BUNDLE_DIR, BUNDLE_URL, SKIP_PROTOCOLS, KEYFILE, OWNER, KILL_SWITCH=on, INSTANCE (default c1), KIT_DIR (default
 #      %ProgramFiles%\Agentic Privacy).
 $ScriptFile = $PSCommandPath; $ScriptArgs = $args; $STEP = 'install'
 . (Join-Path $PSScriptRoot 'lib.ps1')
@@ -60,6 +60,9 @@ Invoke-Direct {
   $again = D install
   $osArch = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment').PROCESSOR_ARCHITECTURE
   if ($osArch -ne 'AMD64') { Fail $E_OTHER unsupported-arch "this PC is $osArch; the Windows kit is x64 only today" 'Get-ComputerInfo -Property CsSystemType' none }
+  $SKIP = @("$env:SKIP_PROTOCOLS" -split '\s+' | Where-Object { $_ })
+  foreach ($sp in $SKIP) { if ($PROTOCOLS -notcontains $sp) { Fail $E_USAGE usage "SKIP_PROTOCOLS names ${sp}: not one of $($PROTOCOLS -join ' ')" ((Unset SKIP_PROTOCOLS) + '; ' + $again) none } }
+  $WANT = @($PROTOCOLS | Where-Object { $SKIP -notcontains $_ })
 
   function Get-Sha([string]$p) { return (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLowerInvariant() }
   $work = Join-Path $env:TEMP ("agentic-privacy-install-" + [guid]::NewGuid().ToString('N'))
@@ -94,36 +97,29 @@ Invoke-Direct {
     $owner = $kaddr
   }
 
-  # --- 1. the bundle (contract "Bundles"): standalone-windows-amd64.zip from release direct-v2 ---
-  # The archive hash comes from BUNDLE_SHA256, else from the release's SHA256SUMS line for the zip's name.
-  $bundle = if ($env:BUNDLE) { $env:BUNDLE } else { "$RELEASE_URL/$BUNDLE_NAME" }
-  $zip = Join-Path $work $BUNDLE_NAME
-  if ($bundle -match '^https://') {
-    Invoke-Step $E_NETWORK download-failed ('Start-Sleep -Seconds 60; ' + $again) none curl @('-fsSL', '-o', $zip, $bundle)
+  # --- 1. the bundle (contract "Bundles"): every file checked against its SHA-256 before anything is installed ---
+  #   BUNDLE_DIR=<dir>  an unpacked bundle you already have (bin\, v2ray\, xray\, hysteria2\, deps\, SHA256SUMS)
+  #   BUNDLE_URL=<url>  a release dir with SHA256SUMS + standalone-windows-amd64.zip (default: the direct-v2 release)
+  if ($env:BUNDLE_DIR) {
+    $root = $env:BUNDLE_DIR.TrimEnd('\')
+    if (-not (Test-Path -LiteralPath (Join-Path $root 'SHA256SUMS') -PathType Leaf)) { Fail $E_USAGE usage "BUNDLE_DIR=$root has no SHA256SUMS" "Get-ChildItem $(Q $root)" none }
   } else {
-    if (-not (Test-Path -LiteralPath $bundle -PathType Leaf)) { Fail $E_USAGE usage "BUNDLE=$bundle is not a file or an https URL" ((Unset BUNDLE) + '; ' + $again) none }
-    Copy-Item -LiteralPath $bundle -Destination $zip
-  }
-  $want = "$env:BUNDLE_SHA256".ToLowerInvariant()
-  if ($want -and $want -notmatch '^[0-9a-f]{64}$') { Fail $E_USAGE usage "BUNDLE_SHA256 is not a SHA-256 (64 hex digits): $want" ((Unset BUNDLE_SHA256) + '; ' + $again) none }
-  if (-not $want) {
-    if ($bundle -notmatch '^https://') {
-      Fail $E_USAGE usage "BUNDLE=$bundle is a local file: set BUNDLE_SHA256 to the hash the release SHA256SUMS lists for $BUNDLE_NAME" `
-        "Select-String -Path docs\STANDALONE-WINDOWS.md -Pattern 'BUNDLE_SHA256' -Context 0,3" none
-    }
+    $burl = if ($env:BUNDLE_URL) { $env:BUNDLE_URL.TrimEnd('/') } else { $RELEASE_URL }
+    if ($burl -notmatch '^https://') { Fail $E_USAGE usage "BUNDLE_URL=$burl is not an https URL" ((Unset BUNDLE_URL) + '; ' + $again) none }
     $relSums = Join-Path $work 'release-SHA256SUMS'
-    $sumsUrl = ($bundle -replace '/[^/]+$', '') + '/SHA256SUMS'
-    Invoke-Step $E_NETWORK download-failed ('Start-Sleep -Seconds 60; ' + $again) none curl @('-fsSL', '-o', $relSums, $sumsUrl)
-    $hit = @([System.IO.File]::ReadAllLines($relSums) | Where-Object { $_ -match "^([0-9a-f]{64})\s+\*?$([regex]::Escape($BUNDLE_NAME))$" })
-    if ($hit.Count -ne 1) { Fail $E_SAFETY checksum-mismatch "the release SHA256SUMS ($sumsUrl) has no single line for $BUNDLE_NAME; not installed" $again none }
+    Invoke-Step $E_NETWORK download-failed ('Start-Sleep -Seconds 60; ' + $again) none curl @('-fsSL', '-o', $relSums, "$burl/SHA256SUMS")
+    $hit = @([System.IO.File]::ReadAllLines($relSums) | Where-Object { $_ -match "^[0-9a-f]{64}\s+\*?$([regex]::Escape($BUNDLE_NAME))$" })
+    if ($hit.Count -ne 1) { Fail $E_SAFETY checksum-mismatch "$burl/SHA256SUMS lists no single $BUNDLE_NAME; nothing installed" "curl.exe -fsSL $burl/SHA256SUMS" none }
     $want = ($hit[0] -split '\s+')[0]
+    $zip = Join-Path $work $BUNDLE_NAME
+    Invoke-Step $E_NETWORK download-failed ('Start-Sleep -Seconds 60; ' + $again) none curl @('-fsSL', '-o', $zip, "$burl/$BUNDLE_NAME")
+    Write-Cmd "Get-FileHash -Algorithm SHA256 $(Q $zip)"
+    $got = Get-Sha $zip
+    if ($got -ne $want) { Fail $E_SAFETY checksum-mismatch "$BUNDLE_NAME has SHA-256 $got, not $want from $burl/SHA256SUMS; nothing installed" ('Start-Sleep -Seconds 60; ' + $again) none }
+    $root = Join-Path $work 'bundle'
+    Write-Cmd "Expand-Archive -LiteralPath $(Q $zip) -DestinationPath $(Q $root)"
+    Expand-Archive -LiteralPath $zip -DestinationPath $root -Force
   }
-  Write-Cmd "Get-FileHash -Algorithm SHA256 $(Q $zip)"
-  $got = Get-Sha $zip
-  if ($got -ne $want) { Fail $E_SAFETY checksum-mismatch "the bundle's SHA-256 is $got, not the published $want; not installed" $again none }
-  $root = Join-Path $work 'bundle'
-  Write-Cmd "Expand-Archive -LiteralPath $(Q $zip) -DestinationPath $(Q $root)"
-  Expand-Archive -LiteralPath $zip -DestinationPath $root -Force
   # the archive's own SHA256SUMS lists every file by relative path: a listed file missing, a hash that differs,
   # or a file it does not list all refuse the install (an unlisted file was never checked)
   $sums = Join-Path $root 'SHA256SUMS'
@@ -196,6 +192,7 @@ Invoke-Direct {
   $byName = @{}; foreach ($d in $DEPS) { $byName[$d.name] = $d }
   # WireGuard + AmneziaWG: ADDLOCAL is required (a plain silent install selects nothing and exits 0: #31)
   foreach ($spec in @(@{ n = 'wireguard'; exe = (Get-ProtocolProgram wireguard); mgr = 'WireGuardManager' }, @{ n = 'amneziawg'; exe = (Get-ProtocolProgram amneziawg); mgr = 'AmneziaWGManager' })) {
+    if ($SKIP -contains $spec.n) { Write-Note "$($spec.n): skipped (SKIP_PROTOCOLS)"; continue }
     $d = $byName[$spec.n]
     $have = $null
     if (Test-Path -LiteralPath $spec.exe) { $have = (Get-Item -LiteralPath $spec.exe).VersionInfo.ProductVersion }
@@ -211,6 +208,7 @@ Invoke-Direct {
     Add-MachinePath (Split-Path -Parent $spec.exe)
   }
   # OpenVPN 2.6 + its Wintun adapter (2.7 removed Wintun: UPSTREAM-GAPS #21)
+  if ($SKIP -contains 'openvpn') { Write-Note 'openvpn: skipped (SKIP_PROTOCOLS)' } else {
   $ovExe = Get-ProtocolProgram openvpn
   if (Test-Path -LiteralPath $ovExe) {
     $vline = (Invoke-Native $ovExe @('--version')).out -split "`r?`n" | Select-Object -First 1
@@ -225,18 +223,22 @@ Invoke-Direct {
   $tapctl = Join-Path $PF 'OpenVPN\bin\tapctl.exe'
   $tl = Invoke-Native $tapctl @('list')
   if ("$($tl.out)" -notmatch 'OpenVPN Wintun') { Invoke-Step $E_OTHER install-failed $again none $tapctl @('create', '--hwid', 'wintun', '--name', 'OpenVPN Wintun') }
+  }
   # V2Ray, Xray (with Wintun for its whole-device mode), Hysteria2: the bundle's folders (checked above), copied whole
   foreach ($n in 'v2ray', 'xray', 'hysteria2') {
+    if ($SKIP -contains $n) { Write-Note "${n}: skipped (SKIP_PROTOCOLS)"; continue }
     $dest = Join-Path $KIT_BIN $n
     [void](New-Item -ItemType Directory -Force -Path $dest)
     Write-Cmd "Copy-Item -Path $(Q (Join-Path $root "$n\*")) -Destination $(Q $dest) -Recurse -Force"
     Copy-Item -Path (Join-Path $root "$n\*") -Destination $dest -Recurse -Force
   }
   # the one protocol program #31 pins as a bare file: Hysteria2 must be exactly that build
+  if ($SKIP -notcontains 'hysteria2') {
   $hy = Get-Sha (Join-Path $KIT_BIN 'hysteria2\hysteria2.exe')
   if ($hy -ne $byName['hysteria2'].sha256) { Fail $E_SAFETY checksum-mismatch "hysteria2.exe SHA-256 $hy, pinned $($byName['hysteria2'].sha256); not installed" $again none }
+  }
   Add-MachinePath $KIT_BIN
-  foreach ($p in $PROTOCOLS) { if (-not (Test-Path -LiteralPath (Get-ProtocolProgram $p) -PathType Leaf)) { Fail $E_OTHER install-failed "$p program missing after install: $(Get-ProtocolProgram $p)" $again none } }
+  foreach ($p in $WANT) { if (-not (Test-Path -LiteralPath (Get-ProtocolProgram $p) -PathType Leaf)) { Fail $E_OTHER install-failed "$p program missing after install: $(Get-ProtocolProgram $p)" $again none } }
   Invoke-Step $E_OTHER install-failed $again none sentinel-dvpn @('version')
 
   # --- 3. owner address ---
@@ -279,8 +281,7 @@ Invoke-Direct {
   Invoke-Step $E_OTHER install-failed $again none sc.exe @('config', $SERVICE, 'start=', 'delayed-auto')
   Invoke-Step $E_OTHER install-failed $again none sc.exe @('failureflag', $SERVICE, '1')
   Invoke-Step $E_OTHER install-failed $again none sc.exe @('failure', $SERVICE, 'reset=', '3600', 'actions=', 'restart/5000/restart/30000/restart/300000')
-  $sys = $env:SystemRoot
-  $svcPath = (@('v2ray', 'xray', 'hysteria2' | ForEach-Object { Join-Path $KIT_BIN $_ }) + @("$sys\System32", $sys, "$sys\System32\Wbem", "$sys\System32\WindowsPowerShell\v1.0")) -join ';'
+  $svcPath = Get-SvcPath
   Write-Cmd "service $SERVICE Environment = PATH=$svcPath"
   New-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Services\$SERVICE" -Name Environment -PropertyType MultiString -Value @("PATH=$svcPath") -Force | Out-Null
   # restart only if it ran before this install (config change); otherwise connect.ps1 starts it once the grant exists
@@ -293,9 +294,16 @@ Invoke-Direct {
   $ErrorActionPreference = 'Stop'
   if ($add.code -ne 0 -and "$($add.out)$($add.err)" -notmatch '1378') { Fail $E_OTHER install-failed "could not add $user to the sentinel-dvpn group: $(Get-Squash ($add.out + ' ' + $add.err) 200)" "net localgroup sentinel-dvpn $(Q $user) /add" none }
 
+  # --- 8. the daemon's own check: does it find every protocol's programs? ---
+  $g = Get-DoctorGaps $WANT
+  if (-not $g.rows) { Write-Note "warning: the daemon's doctor gave no rows; protocol programs were not checked by the daemon (connect.ps1 checks again)" }
+  elseif ($g.gaps.Count) {
+    Fail $E_USAGE protocol-missing "installed, but the daemon cannot run: $($g.gaps -join '; '). Leave a protocol out with SKIP_PROTOCOLS" $again none
+  } else { Write-Note "protocols: the daemon finds the programs of: $($WANT -join ' ')" }
+
   & $ExitExtra; $script:ExitExtra = $null
   $device = Get-DeviceAddress
-  Out-Summary install (D fund-request) ([ordered]@{ note = "kit in $KIT; kill_switch '$ks'; the daemon starts in connect.ps1, once the grant exists. Run the scripts from an administrator PowerShell; a non-admin shell reads the daemon after the next sign-in (sentinel-dvpn group)"
+  Out-Summary install (D fund-request) ([ordered]@{ note = "protocols ready: $($WANT -join ' '). kit in $KIT; kill_switch '$ks'; the daemon starts in connect.ps1, once the grant exists. Run the scripts from an administrator PowerShell; a non-admin shell reads the daemon after the next sign-in (sentinel-dvpn group)"
       owner = $owner; device = $device; instance = $INSTANCE })
   exit 0
 }

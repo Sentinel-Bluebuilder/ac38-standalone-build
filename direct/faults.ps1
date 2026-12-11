@@ -33,13 +33,13 @@ $INSTANCE = if ($env:INSTANCE) { $env:INSTANCE } else { 'c1' }
 $SERVICE = 'sentinel-dvpnd$' + $INSTANCE
 $FX = Join-Path $env:TEMP ('fx-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
 [void](New-Item -ItemType Directory -Force -Path "$FX\bin", "$FX\nohome", "$FX\emptykit")
-$LOG = 'faults-' + [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ') + '.log'
+$LOG = if ($env:LOG) { $env:LOG } else { 'faults-' + [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ') + '.log' }   # LOG=<path>: where the log goes (CI evidence)
 $script:PASS = 0; $script:FAILN = 0
 $RPCU = if ($env:RPC_URL) { $env:RPC_URL } else { 'https://api.devnet.solana.com' }
 $REAL_DVPN = (Get-Command sentinel-dvpn -CommandType Application | Select-Object -First 1).Source
 $REAL_DVPND = (Get-Command sentinel-dvpnd -CommandType Application | Select-Object -First 1).Source
 $REAL_CURL = "$env:SystemRoot\System32\curl.exe"
-function Log([string]$l) { [Console]::Out.WriteLine($l); [System.IO.File]::AppendAllText((Join-Path $repo $LOG), "$l`r`n", (New-Object System.Text.UTF8Encoding($false))) }
+function Log([string]$l) { [Console]::Out.WriteLine($l); [System.IO.File]::AppendAllText(([System.IO.Path]::Combine($repo, $LOG)), "$l`r`n", (New-Object System.Text.UTF8Encoding($false))) }
 function Real([string]$exe, [string[]]$a) {   # a real tool, outside the shims: stdout text ('' on failure, logged)
   $ErrorActionPreference = 'Continue'   # 5.1: native stderr under Stop is a terminating error
   $o = & $exe @a 2>&1 | Out-String
@@ -89,6 +89,11 @@ foreach ($a in $args) { if ("$a".StartsWith('@') -and (Test-Path -LiteralPath "$
 if ($body -match 'sendTransaction') { if ($env:FX_CURL_SEND) { [Console]::Out.WriteLine($env:FX_CURL_SEND) } else { [Console]::Out.WriteLine('{"error":{"message":"faults shim: send blocked"}}') }; exit 0 }
 if ($body -match 'getSignatureStatuses' -and $env:FX_CURL_STATUS) { [Console]::Out.WriteLine($env:FX_CURL_STATUS); exit 0 }
 if ($all -match 'ipify' -and $env:FX_IPIFY) { [Console]::Out.WriteLine($env:FX_IPIFY); exit 0 }
+if ($env:FX_REL -and $all -match 'https://fx\.invalid/(\S+)') {
+  $src = Join-Path $env:FX_REL $Matches[1]; $o = [array]::IndexOf($args, '-o')
+  if (-not (Test-Path -LiteralPath $src)) { [Console]::Error.WriteLine("curl: (22) The requested URL returned error: 404"); exit 22 }
+  Copy-Item -LiteralPath $src -Destination $args[$o + 1] -Force; exit 0
+}
 & $env:FX_REAL_CURL @args; exit $LASTEXITCODE
 '@
 [System.IO.File]::WriteAllText("$FX\bin\shim-dvpn.ps1", $shimDvpn)
@@ -407,15 +412,28 @@ Sj status-ip-page { param($j) $j.connected -and $null -eq $j.exitIp } @{ FX_MATC
 [void](Fx usage-disconnect-flag usage $none disconnect @('--bogus'))
 
 # --- install: every refusal comes before anything is installed ---
-$rel = "$FX\rel"; [void](New-Item -ItemType Directory -Force -Path $rel)
-[System.IO.File]::WriteAllText("$rel\sentinel-dvpnd.exe", 'corrupted'); [System.IO.File]::WriteAllText("$rel\sentinel-dvpn.exe", 'corrupted')
-[System.IO.File]::WriteAllText("$rel\SHA256SUMS", ("{0}  sentinel-dvpnd.exe`n{0}  sentinel-dvpn.exe`n" -f ('0' * 64)))
-Compress-Archive -Path "$rel\*" -DestinationPath "$FX\bad.zip" -Force
-$badSha = (Get-FileHash -LiteralPath "$FX\bad.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
-[void](Fx checksum-inner checksum-mismatch @{ BUNDLE = "$FX\bad.zip"; BUNDLE_SHA256 = $badSha } install)
-[void](Fx checksum-bundle checksum-mismatch @{ BUNDLE = "$FX\bad.zip"; BUNDLE_SHA256 = ('1' * 64) } install)
-[void](Fx bundle-local-no-sha usage @{ BUNDLE = "$FX\bad.zip" } install)   # a local file needs BUNDLE_SHA256
-[void](Fx bundle-not-a-file usage @{ BUNDLE = "$FX\none.zip" } install)
+# a fake release (served by the curl shim at https://fx.invalid/) and fake unpacked bundles (BUNDLE_DIR)
+$rel = "$FX\rel"; $bdl = "$FX\bdl"; [void](New-Item -ItemType Directory -Force -Path $rel, "$bdl\bin")
+[System.IO.File]::WriteAllText("$bdl\bin\sentinel-dvpnd.exe", 'planted')
+function Get-FxSha([string]$p) { return (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLowerInvariant() }
+[void](Fx skip-protocols-bad usage @{ SKIP_PROTOCOLS = 'wireguard-ish' } install)
+[void](Fx bundle-no-sums usage @{ BUNDLE_DIR = $bdl } install)
+[System.IO.File]::WriteAllText("$bdl\SHA256SUMS", ('0' * 64) + "  bin/sentinel-dvpnd.exe`n")
+[void](Fx bundle-mismatch checksum-mismatch @{ BUNDLE_DIR = $bdl } install)
+[System.IO.File]::WriteAllText("$bdl\SHA256SUMS", (Get-FxSha "$bdl\bin\sentinel-dvpnd.exe") + "  bin/sentinel-dvpnd.exe`n" + ('0' * 64) + "  bin/sentinel-dvpn.exe`n")
+[void](Fx bundle-listed-absent checksum-mismatch @{ BUNDLE_DIR = $bdl } install)   # a listed file that is not there is never skipped
+[System.IO.File]::WriteAllText("$bdl\SHA256SUMS", (Get-FxSha "$bdl\bin\sentinel-dvpnd.exe") + "  bin/sentinel-dvpnd.exe`n")
+[System.IO.File]::WriteAllText("$bdl\bin\extra.dll", 'unlisted')
+[void](Fx bundle-unlisted checksum-mismatch @{ BUNDLE_DIR = $bdl } install)   # a file SHA256SUMS does not list was never checked
+Remove-Item -LiteralPath "$bdl\bin\extra.dll"
+[void](Fx bundle-incomplete install-failed @{ BUNDLE_DIR = $bdl } install)      # all listed and right, but no CLI / v2ray / ...
+Compress-Archive -Path "$bdl\*" -DestinationPath "$rel\standalone-windows-amd64.zip" -Force
+[System.IO.File]::WriteAllText("$rel\SHA256SUMS", ('1' * 64) + "  standalone-windows-amd64.zip`n")
+[void](Fx checksum-bundle checksum-mismatch @{ BUNDLE_URL = 'https://fx.invalid'; FX_REL = $rel } install)
+[System.IO.File]::WriteAllText("$rel\SHA256SUMS", ('1' * 64) + "  standalone-linux-amd64.tar.gz`n")
+[void](Fx release-lists-none checksum-mismatch @{ BUNDLE_URL = 'https://fx.invalid'; FX_REL = $rel } install)
+[void](Fx bundle-url-http usage @{ BUNDLE_URL = 'http://fx.invalid' } install)
+[void](Fx release-404 download-failed @{ BUNDLE_URL = 'https://fx.invalid/none'; FX_REL = $rel } install)
 Copy-Item -LiteralPath $OWNER_KEY -Destination "$FX\k-same.json"
 [System.IO.File]::WriteAllText("$FX\k-bad.json", '[1,2]')
 $ok64 = New-Object byte[] 32; [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($ok64)
@@ -425,7 +443,7 @@ $ok64 = New-Object byte[] 32; [System.Security.Cryptography.RandomNumberGenerato
 [void](Fx keyfile-install-none keyfile-missing @{ KEYFILE = "$FX\k-none.json" } install)
 [void](Fx keyfile-owner-differs wrong-account @{ KEYFILE = "$FX\k-same.json"; OWNER = $NO_TA } install)
 [void](Fx keyfile-other-key wrong-account @{ KEYFILE = "$FX\k-other.json" } install)
-[void](OkCase keyfile-same 3 'already holds' @{ KEYFILE = "$FX\k-same.json"; BUNDLE = "$FX\none.zip" } install)   # kept, then stops at BUNDLE (usage): nothing reinstalled
+[void](OkCase keyfile-same 3 'already holds' @{ KEYFILE = "$FX\k-same.json"; BUNDLE_DIR = "$FX\none" } install)   # kept, then stops at BUNDLE_DIR (usage): nothing reinstalled
 
 # --- classify: every program / daemon error row ---
 Cl cl-spending-limit spending-limit none 'Error Code: AmountExceedsAllowance. Error Number: 6024'
