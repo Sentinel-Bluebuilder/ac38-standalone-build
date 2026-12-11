@@ -1,0 +1,18 @@
+# direct/macos/ci/tools.lock: the pinned sources behind the macOS bundle's tools/ (darwin-arm64).
+# Columns: name version kind url sha256-or-commit
+#   kind tar = a release tarball; the last column is its SHA-256
+#   kind git = a git tag; the last column is the commit the tag must resolve to
+# "-" in the last column = not pinned yet. build-tools.sh refuses to build an unpinned source unless
+# MODE=record, and in record mode writes what it found to out/tools.lock.recorded. The LEAD copies those
+# values in here and commits; every later run is MODE=verify and fails on any difference.
+# AmneziaWG pins are #33's (resources/scripts/install-deps.sh: the same generation as the nodes).
+# OpenVPN 2.6.23 = the Windows app's pin (#31 build/deps.lock.json; contract: 2.6 line).
+openssl          3.5.4         tar https://github.com/openssl/openssl/releases/download/openssl-3.5.4/openssl-3.5.4.tar.gz -
+lzo              2.10          tar https://www.oberhumer.com/opensource/lzo/download/lzo-2.10.tar.gz -
+lz4              1.10.0        tar https://github.com/lz4/lz4/releases/download/v1.10.0/lz4-1.10.0.tar.gz -
+openvpn          2.6.23        tar https://swupdate.openvpn.net/community/releases/openvpn-2.6.23.tar.gz -
+bash             5.2.37        tar https://ftp.gnu.org/gnu/bash/bash-5.2.37.tar.gz -
+wireguard-tools  v1.0.20250521 git https://git.zx2c4.com/wireguard-tools -
+wireguard-go     0.0.20250522  git https://git.zx2c4.com/wireguard-go -
+amneziawg-tools  v3.1.20260812 git https://github.com/amnezia-vpn/amneziawg-tools.git ee0f0a9aa34ff0a0da4b3433b9512781cfe02843
+amneziawg-go     v3.1.20260812 git https://github.com/amnezia-vpn/amneziawg-go.git 1f50ad736ecca22a9bfc7b4606805ec9ca49fe48
