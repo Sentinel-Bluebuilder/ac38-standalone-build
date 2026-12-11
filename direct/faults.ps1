@@ -34,7 +34,7 @@ $SERVICE = 'sentinel-dvpnd$' + $INSTANCE
 $FX = Join-Path $env:TEMP ('fx-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
 [void](New-Item -ItemType Directory -Force -Path "$FX\bin", "$FX\nohome", "$FX\emptykit")
 $LOG = if ($env:LOG) { $env:LOG } else { 'faults-' + [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ') + '.log' }   # LOG=<path>: where the log goes (CI evidence)
-$script:PASS = 0; $script:FAILN = 0
+$script:PASS = 0; $script:FAILN = 0; $script:LastErr = ''; $script:LastOut = ''   # the last child run, for failure lines
 $RPCU = if ($env:RPC_URL) { $env:RPC_URL } else { 'https://api.devnet.solana.com' }
 # a shell opened before install.ps1 lacks the kit's bin folder on its PATH (install puts it on the machine PATH)
 $kitBin = Join-Path $(if ($env:KIT_DIR) { $env:KIT_DIR } else { Join-Path $env:ProgramFiles 'Agentic Privacy' }) 'bin'
@@ -83,7 +83,7 @@ function Find-HolderRecent {
   $sg = Rpc "{`"jsonrpc`":`"2.0`",`"id`":1,`"method`":`"getSignaturesForAddress`",`"params`":[`"$MINT`",{`"limit`":15}]}"
   if (-not ($sg -and $sg.result)) { Show-RpcMiss 'getSignaturesForAddress' $sg; return '' }
   foreach ($s in @($sg.result | Where-Object { -not $_.err })) {
-    $tx = Rpc "{`"jsonrpc`":`"2.0`",`"id`":1,`"method`":`"getTransaction`",`"params`":[`"$($s.signature)`",{`"encoding`":`"json`",`"maxSupportedTransactionVersion`":0}]}"
+    $tx = Rpc "{`"jsonrpc`":`"2.0`",`"id`":1,`"method`":`"getTransaction`",`"params`":[`"$($s.signature)`",{`"encoding`":`"json`",`"maxSupportedTransactionVersion`":1}]}"
     if (-not ($tx -and $tx.result)) { Show-RpcMiss 'getTransaction' $tx; continue }
     foreach ($b in @($tx.result.meta.postTokenBalances)) {
       if ($b.mint -ne $MINT -or -not $b.owner) { continue }
@@ -248,6 +248,7 @@ function Invoke-Fx([hashtable]$envs, [string]$script, [string[]]$a = @()) {
     $p = [System.Diagnostics.Process]::Start($psi)
     $et = $p.StandardError.ReadToEndAsync(); $out = $p.StandardOutput.ReadToEnd(); $p.WaitForExit()
     $last = @($out -split "`r?`n" | Where-Object { $_.Trim() }) | Select-Object -Last 1
+    $script:LastErr = "$($et.Result)"; $script:LastOut = $out
     return @{ rc = $p.ExitCode; last = "$last"; err = $et.Result; out = $out }
   } finally {
     foreach ($k in $saved.Keys) { [Environment]::SetEnvironmentVariable($k, $saved[$k]) }
@@ -256,6 +257,12 @@ function Invoke-Fx([hashtable]$envs, [string]$script, [string[]]$a = @()) {
 function Add-Result([string]$name, [string]$why, [string]$detail) {
   if (-not $why) { $script:PASS++; $v = 'PASS' } else { $script:FAILN++; $v = "FAIL:$why" }
   Log ('{0,-22} {1} | {2}' -f $name, $detail, $v)
+  if ($why) {   # a failure carries the child's own words: its stderr tail (the "unexpected error ... At line" text) and stdout lines before the JSON
+    $e = @($script:LastErr -split "`r?`n" | Where-Object { $_.Trim() } | Select-Object -Last 6) -join ' // '
+    $o = @($script:LastOut -split "`r?`n" | Where-Object { $_.Trim() } | Select-Object -Last 3 | Select-Object -First 2) -join ' // '
+    Log ("    stderr: " + $e.Substring(0, [Math]::Min(900, $e.Length)))
+    Log ("    stdout: " + $o.Substring(0, [Math]::Min(300, $o.Length)))
+  }
 }
 function Read-Field([string]$line, [string]$f) { try { return [string](($line | ConvertFrom-Json).$f) } catch { return '' } }
 # Test-Case <case> <want code> <rc> <last line>: the checker
