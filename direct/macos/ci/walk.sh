@@ -43,6 +43,8 @@ TX_GAP=${TX_GAP:-7}
 WALK_ESCROW=${WALK_ESCROW:-10000000}
 WALK_ALLOWANCE=${WALK_ALLOWANCE:-100000000}
 WALK_MAX_PRICE=${WALK_MAX_PRICE:-100}
+# seconds for the daemon's socket: launchd restarts a daemon that exited only after its 20 s throttle (30 s is one try)
+WALK_DAEMON_WAIT=${WALK_DAEMON_WAIT:-90}
 [ -n "${BUNDLE_DIR:-}${BUNDLE_URL:-}" ] || { echo "set BUNDLE_DIR or BUNDLE_URL" >&2; exit 3; }
 [ "$(stat -f %Lp "$KEYFILE")" = 600 ] || { echo "KEYFILE must be mode 600" >&2; exit 3; }
 mkdir -p "$EV"; : > "$EV/steps.jsonl"; rm -f "$EV/.closed"
@@ -88,21 +90,27 @@ fi
 } > "$EV/install-state.txt" 2>&1
 
 # ─── 1b. RPC: a private RPC_URL goes into the daemon's config (the daemon reads [rpc] url/ws_url, not the env) ───
+HOME_C1="/Library/Application Support/sentinel-dvpn/c1"
+CFG="$HOME_C1/config.toml"
+# set_rpc <http url> <ws url>: rewrites the two lines in place (owner and mode of the file stay)
+set_rpc() {
+  local t rc=0
+  t=$(mktemp "${RUNNER_TEMP:-/tmp}/cfg.XXXXXX")
+  sudo cat "$CFG" | U="$1" W="$2" awk '
+    /^\[/ { s = ($0 == "[rpc]") }
+    s && /^url[ \t]*=/    { print "url = \x27" ENVIRON["U"] "\x27"; nu++; next }
+    s && /^ws_url[ \t]*=/ { print "ws_url = \x27" ENVIRON["W"] "\x27"; nw++; next }
+    { print }
+    END { if (nu != 1 || nw != 1) exit 1 }' > "$t" && sudo cp "$t" "$CFG" || rc=1
+  rm -P "$t" 2>/dev/null || rm -f "$t"
+  return $rc
+}
 if [ "$RC" = 0 ] && [ -n "${RPC_URL:-}" ]; then
-  CFG="/Library/Application Support/sentinel-dvpn/c1/config.toml"
-  T=$(mktemp "${RUNNER_TEMP:-/tmp}/cfg.XXXXXX")
-  if sudo cat "$CFG" | U="$RPC_URL" awk '
-      BEGIN { u = ENVIRON["U"]; w = u; sub(/^https:/, "wss:", w); sub(/^http:/, "ws:", w) }
-      /^\[/ { s = ($0 == "[rpc]") }
-      s && /^url[ \t]*=/    { print "url = \x27" u "\x27"; nu++; next }
-      s && /^ws_url[ \t]*=/ { print "ws_url = \x27" w "\x27"; nw++; next }
-      { print }
-      END { if (nu != 1 || nw != 1) exit 1 }' > "$T" && sudo cp "$T" "$CFG"; then
+  if set_rpc "$RPC_URL" "ws${RPC_URL#http}"; then
     echo "rpc: the daemon config uses the RPC_URL secret (value not recorded)" | tee -a "$EV/rpc.txt" >&2
   else
     echo "rpc: could not set [rpc] url/ws_url in the daemon config; the daemon stays on the public RPC" | tee -a "$EV/rpc.txt" >&2
   fi
-  rm -P "$T" 2>/dev/null || rm -f "$T"
 else
   echo "rpc: public devnet RPC (no RPC_URL secret)" >> "$EV/rpc.txt"
 fi
@@ -119,31 +127,51 @@ daemon_state() {
   } > "$EV/daemon-$1.txt"
 }
 
-# checks: start the daemon once with this config. Without a grant it must stop at its grant check; stopping earlier is
-# a config or RPC fault, seen here before a paid run. Signs nothing.
+# ─── checks: a full daemon start without money ───
+# The daemon passes its grant check when the configured owner is its own key, so here (throwaway runner, after the
+# install proof) client.toml's owner becomes the device address. Then it must get past the websocket check and open
+# its socket, as it must after a real grant. Signs nothing. Runs on the run's RPC, then on the public one.
+# probe_start <name>: (re)start, wait up to 60 s for the socket, record. A step, so a failure fails the job.
+probe_start() {
+  local i=0
+  sudo launchctl bootout "$SVC" >/dev/null 2>&1 && sleep 3
+  sudo rm -f "$SVC_LOG"
+  sudo launchctl bootstrap system /Library/LaunchDaemons/co.sentinel.direct.sentinel-dvpnd.c1.plist >&2 || echo "bootstrap failed" >&2
+  while [ $i -lt 60 ] && ! sudo test -S "$HOME_C1/daemon.sock"; do sleep 1; i=$((i + 1)); done
+  daemon_state "$1"
+  if sudo test -S "$HOME_C1/daemon.sock"; then echo "{\"ok\":true,\"step\":\"$1\",\"seconds\":$i}"; return 0; fi
+  echo "{\"ok\":false,\"step\":\"$1\",\"code\":\"daemon-unavailable\",\"money\":\"none\"}"; return 1
+}
 if [ "$RC" = 0 ] && [ "$MODE" = checks ]; then
-  SD=/Library/SentinelDirect
-  sudo env PATH="$SD/bin:$SD/tools:$SD/v2ray:$SD/xray:$SD/hysteria2:/usr/bin:/bin:/usr/sbin:/sbin" \
-    "$SD/bin/sentinel-dvpnd" doctor --instance c1 > "$EV/doctor.txt" 2>&1 || echo "doctor exit $? (expected before the grant exists)" >> "$EV/doctor.txt"
-  sudo launchctl bootstrap system /Library/LaunchDaemons/co.sentinel.direct.sentinel-dvpnd.c1.plist 2>&1 | tee -a "$EV/doctor.txt" >&2
-  sleep 30
-  daemon_state checks
+  DEV_ADDR=$(printf '%s' "$LAST" | jq -r '.device // empty')
+  OWN_ADDR=$(printf '%s' "$LAST" | jq -r '.owner // empty')
+  OWN_FILE=$(sudo grep -lE "^owner[ ]*=[ ]*['\"]$OWN_ADDR" "$HOME_C1"/*.toml 2>/dev/null | head -1)
+  if [ -n "$DEV_ADDR" ] && [ -n "$OWN_ADDR" ] && [ -n "$OWN_FILE" ]; then
+    echo "probe: owner -> device key in $OWN_FILE" | tee -a "$EV/rpc.txt" >&2
+    sudo sed -i '' "s/^\(owner[ ]*=[ ]*['\"]\)$OWN_ADDR/\1$DEV_ADDR/" "$OWN_FILE"
+    [ -z "${RPC_URL:-}" ] || step daemon-start-private-rpc 0 probe_start daemon-start-private-rpc
+    set_rpc https://api.devnet.solana.com wss://api.devnet.solana.com || echo "probe: could not set the public RPC" | tee -a "$EV/rpc.txt" >&2
+    step daemon-start-public-rpc 0 probe_start daemon-start-public-rpc
+  else
+    echo "probe: no owner line found for $OWN_ADDR; the daemon start was NOT checked" | tee -a "$EV/rpc.txt" >&2
+    FAILS=$((FAILS + 1)); : > "$EV/.probe-missing"
+  fi
 fi
 
 # a failed try that a later try of the same step replaced does not count: its number goes here
 SUPERSEDED=" "
 transient() { case $1 in rpc-busy|rpc-unavailable) return 0 ;; esac; return 1; }
 
-# connect_cell <protocol>: up to 3 tries, only while the answer is an RPC refusal with money none (nothing open)
+# connect_cell <protocol>: up to 3 tries, only on an RPC refusal or a daemon that did not start, with money none (nothing open)
 connect_cell() {
   local p=$1 t=1 c m
   while :; do
-    step "connect-$p$([ $t = 1 ] || echo "-try$t")" 1 env PROTOCOL="$p" NODE="${NODE:-}" ESCROW="$WALK_ESCROW" ALLOWANCE="$WALK_ALLOWANCE" MAX_PRICE="$WALK_MAX_PRICE" sh direct/connect.sh --yes
+    step "connect-$p$([ $t = 1 ] || echo "-try$t")" 1 env DAEMON_WAIT="$WALK_DAEMON_WAIT" PROTOCOL="$p" NODE="${NODE:-}" ESCROW="$WALK_ESCROW" ALLOWANCE="$WALK_ALLOWANCE" MAX_PRICE="$WALK_MAX_PRICE" sh direct/connect.sh --yes
     [ "$RC" != 0 ] || return 0
     daemon_state "connect-$p-$t"
     c=$(printf '%s' "$LAST" | jq -r '.code // ""' 2>/dev/null) || c=""
     m=$(printf '%s' "$LAST" | jq -r '.money // ""' 2>/dev/null) || m=""
-    transient "$c" && [ "$m" = none ] && [ $t -lt 3 ] || return 0
+    { transient "$c" || [ "$c" = daemon-unavailable ]; } && [ "$m" = none ] && [ $t -lt 3 ] || return 0
     SUPERSEDED="$SUPERSEDED$N "
     echo "connect-$p: $c with money none; try $((t + 1)) in $((t * 60)) s" >&2
     sleep $((t * 60)); t=$((t + 1))
@@ -179,8 +207,14 @@ if [ "$RC" = 0 ] && [ "$MODE" = walk ]; then
 
   # ─── 3. the proof run: the first protocol in full, then connect + disconnect for the rest ───
   FIRST=1
+  KEEP=0
   for p in $PROTOCOLS; do
     connect_cell "$p"
+    if [ "$FIRST" = 1 ] && [ "$RC" != 0 ] && [ "$(printf '%s' "$LAST" | jq -r '.money // ""' 2>/dev/null)" = none ]; then
+      # a sweep now would only empty the wallet a retry needs. The rescue step returns the device SOL to the owner
+      echo "the first cell failed before any deposit: stopping; no close-all, the owner wallet keeps its funds" | tee "$EV/stopped-early.txt" >&2
+      KEEP=1; break
+    fi
     if [ "$RC" = 0 ]; then
       printf '%s\n' "$LAST" | jq -c --arg p "$p" '{protocol: $p, beforeIp, exitIp, proxy, nodeIp, node, session, channel}' >> "$EV/ips.jsonl" 2>/dev/null \
         || echo "{\"protocol\":\"$p\",\"note\":\"no JSON\"}" >> "$EV/ips.jsonl"
@@ -193,9 +227,9 @@ if [ "$RC" = 0 ] && [ "$MODE" = walk ]; then
   done
 
   # ─── 3b. faults.sh (no money; it stops, restarts and reinstalls the daemon): only now is a daemon running ───
-  step faults 0 env LOG="$EV/faults.log" BUNDLE_DIR="${BUNDLE_DIR:-}" sh direct/faults.sh
+  [ "$KEEP" = 1 ] || step faults 0 env LOG="$EV/faults.log" BUNDLE_DIR="${BUNDLE_DIR:-}" sh direct/faults.sh
   # faults.sh restarts the daemon itself; if it stopped part-way, start it again so close-all still has one
-  if ! sudo launchctl print system/co.sentinel.direct.sentinel-dvpnd.c1 2>/dev/null | grep -q "state = running"; then
+  if [ "$KEEP" = 0 ] && ! sudo launchctl print system/co.sentinel.direct.sentinel-dvpnd.c1 2>/dev/null | grep -q "state = running"; then
     echo "after faults: the daemon is not running; kickstart" | tee -a "$EV/faults-after.txt" >&2
     sudo launchctl kickstart system/co.sentinel.direct.sentinel-dvpnd.c1 >> "$EV/faults-after.txt" 2>&1 \
       || echo "after faults: kickstart failed (exit $?); close-all will report daemon-unavailable if it needs it" | tee -a "$EV/faults-after.txt" >&2
@@ -204,7 +238,7 @@ if [ "$RC" = 0 ] && [ "$MODE" = walk ]; then
 fi
 
 INSTALL_RC=$(sed -n 1p "$EV/01-install.rc" 2>/dev/null); INSTALL_RC=${INSTALL_RC:-1}
-if [ "$INSTALL_RC" = 0 ] && [ "$MODE" != checks ]; then
+if [ "$INSTALL_RC" = 0 ] && [ "$MODE" != checks ] && [ "${KEEP:-0}" = 0 ]; then
   # ─── 4. close-all through the 2 h grace (walk: after the cells; close: straight after install) ───
   close_out
   # ─── 5. read back: both keys at 0 (fund-request reports not-funded, exit 4: expected) ───
@@ -214,6 +248,7 @@ fi
 # failures = non-zero steps that no later try replaced (and not the expected exit 4 of the read-back)
 if F2=$(jq -s --arg sup "$SUPERSEDED" '[.[] | select(.rc != 0) | select((" " + (.n | tostring) + " ") as $k | $sup | contains($k) | not)] | length' "$EV/steps.jsonl"); then
   FAILS=$F2
+  [ ! -f "$EV/.probe-missing" ] || FAILS=$((FAILS + 1))
 else
   echo "could not recount failures from steps.jsonl; keeping the raw count $FAILS" >&2
 fi
