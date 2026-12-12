@@ -563,7 +563,7 @@ function Dg([string]$name, [scriptblock]$test, [string]$delegate, [string]$amoun
 $r = Invoke-Fx @{ NODE = $NODE_OK; MAX_PRICE = '500'; ESCROW = '50000000'; ALLOWANCE = ''; UNITS = ''; FX_MATCH = 'grant s'; FX_OUT = '[{"address":"FaultsGrantA","value":{"allowance":1000000}}]'; FX_MATCH2 = 'channel search'; FX_OUT2 = '[]' } connect
 Test-Case raise-cap-short spending-limit $r.rc $r.last
 $rn = [string](Read-Field $r.last next)
-Add-Result raise-cap-covers $(if ($rn.Contains('--allowance 50000000;') -and $rn.Contains('--amount-base-units 50000000;')) { '' } else { " next=$rn;" }) 'the raised cap covers the deposit'
+Add-Result raise-cap-covers $(if ($rn -match '--allowance 50000000\b' -and $rn -match '--amount-base-units 50000000\b') { '' } else { " next=$rn;" }) 'the raised cap covers the deposit'
 $dgYes = { param($j) $j.what.StartsWith('approve delegate 900000000000 base units') -and $j.feeLamports -eq 10000 }
 $pdel = [regex]::Match([System.IO.File]::ReadAllText((Join-Path $repo 'direct\lib.ps1')), "PROGRAM_DELEGATE \} else \{ '([1-9A-HJ-NP-Za-km-z]{32,44})' \}").Groups[1].Value
 Dg delegate-missing $dgYes 'null' '0'

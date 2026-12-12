@@ -297,13 +297,15 @@ root, with no command line built for a shell. Inputs travel as the scripts' own 
 arguments. The script's last JSON line and its exit code come back unchanged, as `result` and
 `exitCode`. `structuredContent.backend` is `"direct"`, and `command` holds the script lines.
 
-**Status: unit-tested; no paid session through it yet.** 2026-12-12, GitHub Actions run 48982702204:
+**Status: unit-tested; one paid session through it, on Windows.** 2026-12-12, GitHub Actions run 48982702204 unless named:
 
 - `node --test mcp/server.test.js` on Linux: 51 pass, 0 fail, 1 skipped (it needs the app's source).
 - The real server over stdio on Windows (windows-2022, administrator): previews and refusals only, nothing
   paid. `vpn_up`'s preview, `vpn_nodes`, and the operator's `MAX_PRICE` and `ESCROW` worked, 7 of 7 checks.
+- A paid session on Windows (windows-2022, administrator; run 48991658998, scripts b55237f): `vpn_up`, `vpn_agent_status`
+  and `vpn_down` over stdio, WireGuard, exit IP = node IP. `vpn_down` started the refund; `close-all.ps1` finished it.
 
-Still to come: a live `vpn_up` / `vpn_agent_status` / `vpn_down`, on Windows and on Linux.
+Still to come: the same paid session on Linux and macOS.
 
 Which backend answers, checked in this order on every call:
 
