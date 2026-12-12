@@ -90,14 +90,23 @@ fi
 } > "$EV/install-state.txt" 2>&1
 
 # ─── 1a. the installed daemon and CLI must stay the bundle's: checked before every cell and after faults.sh ───
-# WANT_SUMS: the two lines of the bundle's own SHA256SUMS. With BUNDLE_URL there is no unpacked bundle here, so the
-# files install.sh just put down (it checked them) are the reference, and daemon-sha256.txt says so.
+# WANT_SUMS: the two lines of the bundle's own SHA256SUMS. With BUNDLE_URL the install used the release; the same
+# archive is fetched once more here, checked against the release's SHA256SUMS and unpacked into REF_DIR, for these
+# hashes and for the faults.sh cases that reinstall (they need an unpacked bundle). No REF_DIR = the run fails.
 WANT_SUMS=${RUNNER_TEMP:-/tmp}/daemon-want.txt
-if [ -n "${BUNDLE_DIR:-}" ]; then
-  grep -E '^[0-9a-f]{64} [ *]?bin/sentinel-dvpnd?$' "$BUNDLE_DIR/SHA256SUMS" | sed 's# [ *]*bin/#  #' > "$WANT_SUMS"; SUMS_FROM="the bundle's SHA256SUMS"
-else
-  ( cd /Library/SentinelDirect/bin && shasum -a 256 sentinel-dvpnd sentinel-dvpn ) > "$WANT_SUMS"; SUMS_FROM="the files right after install (BUNDLE_URL)"
+REF_DIR=${BUNDLE_DIR:-}; SUMS_FROM="the bundle's SHA256SUMS"
+fetch_ref() {
+  local d=${RUNNER_TEMP:-/tmp}/bundle-ref a=standalone-darwin-arm64.tar.gz
+  rm -rf "$d"; mkdir -p "$d/b" && curl -fsSL --retry 3 -o "$d/SHA256SUMS" "$BUNDLE_URL/SHA256SUMS" && curl -fsSL --retry 3 -o "$d/$a" "$BUNDLE_URL/$a" \
+    && grep -E "^[0-9a-f]{64} [ *]?$a\$" "$d/SHA256SUMS" > "$d/a.sum" && ( cd "$d" && shasum -a 256 -c a.sum ) >&2 \
+    && tar -xzf "$d/$a" -C "$d/b" && rm -f "$d/$a" && ( cd "$d/b" && shasum -a 256 -c SHA256SUMS ) >&2 || return 1
+  cp "$d/a.sum" "$EV/bundle-archive.sha256"; REF_DIR=$d/b
+}
+if [ -z "$REF_DIR" ]; then
+  SUMS_FROM="the release archive's SHA256SUMS ($BUNDLE_URL)"
+  fetch_ref || echo "could not fetch and check $BUNDLE_URL again: no hashes to compare with, so no cell will run" | tee "$EV/.probe-missing" "$EV/unexpected.txt" >&2
 fi
+grep -E '^[0-9a-f]{64} [ *]?bin/sentinel-dvpnd?$' "${REF_DIR:-/nonexistent}/SHA256SUMS" | sed 's# [ *]*bin/#  #' > "$WANT_SUMS"
 { echo "## want, from $SUMS_FROM"; cat "$WANT_SUMS"; } > "$EV/daemon-sha256.txt"
 # same_daemon <when>: exit 1 when either file differs from the bundle's, or when there is nothing to compare with
 same_daemon() {
@@ -309,7 +318,7 @@ if [ "$RC" = 0 ] && [ "$MODE" = walk ]; then
   done
 
   # ─── 3b. faults.sh (no money; it stops, restarts and reinstalls the daemon): only now is a daemon running ───
-  [ "$KEEP" = 1 ] || step faults 0 env ESCROW=5000000 LOG="$EV/faults.log" BUNDLE_DIR="${BUNDLE_DIR:-}" sh direct/faults.sh
+  [ "$KEEP" = 1 ] || step faults 0 env ESCROW=5000000 LOG="$EV/faults.log" BUNDLE_DIR="$REF_DIR" sh direct/faults.sh
   [ "$KEEP" = 1 ] || step same-daemon-after-faults 0 same_daemon "after faults"
   # faults.sh restarts the daemon itself; if it stopped part-way, start it again so close-all still has one
   if [ "$KEEP" = 0 ] && ! sudo launchctl print system/co.sentinel.direct.sentinel-dvpnd.c1 2>/dev/null | grep -q "state = running"; then
