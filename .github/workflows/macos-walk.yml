@@ -167,8 +167,18 @@ jobs:
         run: |
           if [ -f "$EV/.closed" ]; then echo 'close-all finished: nothing to rescue'; exit 0; fi
           mkdir -p "$EV"
-          sh direct/macos/ci/rescue-device.sh > "$EV/rescue-device.out" 2> "$EV/rescue-device.err" || echo "rescue-device exit $? (see evidence)"
+          # Up to 4 tries (wait 30/60/120 s): one RPC refusal (429) must not lose the device SOL, because the
+          # device key is gone with the runner. A retry is safe: it re-reads the balance, and a send that did
+          # land leaves <= 5000 lamports, so the next try sends nothing.
+          ok=0
+          for w in 0 30 60 120; do
+            [ "$w" = 0 ] || { echo "rescue-device: retry in $w s" | tee -a "$EV/rescue-device.err"; sleep "$w"; }
+            rc=0; sh direct/macos/ci/rescue-device.sh >> "$EV/rescue-device.out" 2>> "$EV/rescue-device.err" || rc=$?
+            [ "$rc" != 0 ] || { ok=1; break; }
+            echo "rescue-device exit $rc (see evidence)"
+          done
           tail -1 "$EV/rescue-device.out" || echo 'no rescue output'
+          [ "$ok" = 1 ] || echo '::error::device SOL NOT rescued: the owner must check the device address in rescue-device.out'
       - name: stop the service (always)
         if: always()
         run: sudo launchctl bootout system/co.sentinel.direct.sentinel-dvpnd.c1 2>/dev/null || echo 'service was not loaded'

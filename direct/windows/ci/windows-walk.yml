@@ -27,6 +27,9 @@ on:
       faults:
         description: 'run direct\faults.ps1 (1 or 0)'
         default: '1'
+      leftover:
+        description: 'channel addresses an earlier, stopped run left open (space-separated); RESULT.md says whether close-all closed each'
+        default: ''
 
 permissions:
   contents: read
@@ -80,6 +83,7 @@ jobs:
           BUNDLE_URL: ${{ inputs.bundle_url }}
           PROTOCOLS: ${{ inputs.protocols }}
           FAULTS: ${{ inputs.faults }}
+          LEFTOVER: ${{ inputs.leftover }}
         run: |
           if (-not $env:BUNDLE_URL) { $env:BUNDLE_DIR = Join-Path $env:RUNNER_TEMP 'bundle'; Remove-Item Env:\BUNDLE_URL -ErrorAction Ignore }
           & "$PSHOME\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File direct\windows\ci\walk.ps1
@@ -97,6 +101,25 @@ jobs:
           if ($LASTEXITCODE -ne 0) { Write-Host "disconnect exit ${LASTEXITCODE}: nothing to stop or it failed (see evidence)" }
           $s = Get-Service -Name 'sentinel-dvpnd$c1' -ErrorAction SilentlyContinue
           if ($s -and $s.Status -ne 'Stopped') { Stop-Service -Name 'sentinel-dvpnd$c1' -Force } else { Write-Host 'service was not running' }
+      # never cancel a walk twice: a second (force) cancel kills the always() steps, this rescue with them
+      - name: rescue device SOL to the owner key (always, before any key removal; skipped after a finished close-all)
+        if: always()
+        run: |
+          $u8 = New-Object System.Text.UTF8Encoding($false)
+          if (Test-Path -LiteralPath (Join-Path $env:EV '.closed')) { Write-Host 'close-all finished: nothing to rescue'; exit 0 }
+          $rc = 1; $last = 'no rescue output'; $waits = @(30, 60, 120)
+          for ($try = 1; $try -le 4; $try++) {   # each try re-reads the device balance (rescue-device.ps1 starts with it)
+            $out = Join-Path $env:EV "rescue-device-$try.out"; $err = Join-Path $env:EV "rescue-device-$try.err"
+            # cmd's redirection keeps the bytes as written (PowerShell 5.1's > and 2> would write UTF-16)
+            cmd.exe /d /c "`"$PSHOME\powershell.exe`" -NoProfile -ExecutionPolicy Bypass -File direct\windows\ci\rescue-device.ps1 > `"$out`" 2> `"$err`""
+            $rc = $LASTEXITCODE
+            $last = if (Test-Path -LiteralPath $out) { Get-Content -LiteralPath $out | Where-Object { $_.Trim() } | Select-Object -Last 1 } else { 'no rescue output' }
+            Write-Host "rescue-device try ${try}: exit ${rc}: $last"
+            if ($rc -eq 0) { break }
+            if ($try -le 3) { Write-Host "waiting $($waits[$try - 1]) s"; Start-Sleep -Seconds $waits[$try - 1] }
+          }
+          [System.IO.File]::AppendAllText($env:GITHUB_STEP_SUMMARY, "`nrescue-device (exit ${rc} after try $([Math]::Min($try, 4))): $last`n", $u8)
+          if ($rc -ne 0) { Write-Host "::error::rescue-device failed 4 times (exit ${rc}): the device SOL is still on the device key, which ends with this runner. Last line: $last" }
       - name: delete the key (always)
         if: always()
         run: |

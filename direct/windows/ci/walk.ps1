@@ -45,7 +45,7 @@ $utf8 = New-Object System.Text.UTF8Encoding($false)
 [void](New-Item -ItemType Directory -Force -Path $EV)
 $steps = Join-Path $EV 'steps.jsonl'
 [System.IO.File]::WriteAllText($steps, '', $utf8)
-$script:N = 0; $script:FAILS = 0; $script:LAST = $null; $script:RC = 0; $script:FAULT_DEPOSITS = ''
+$script:N = 0; $script:FAILS = 0; $script:LAST = $null; $script:RC = 0; $script:FAULT_DEPOSITS = ''; $script:LEFTOVER_LINES = @()
 function Add-Ev([string]$file, [string]$text) { [System.IO.File]::AppendAllText((Join-Path $EV $file), $text + "`n", $utf8) }
 
 # --- the runner's own link: hosts to keep outside the tunnel, and the reachability check ---
@@ -195,7 +195,22 @@ if ($script:RC -eq 0) {
     Start-Sleep -Seconds 600
     Invoke-WalkStep "close-all-$i" $true close-all @('--to', $env:TO, '--yes'); $i++
   }
+  # close-all finished: the rescue step has nothing to do (it reads this marker)
+  if ($script:RC -eq 0) { [System.IO.File]::WriteAllText((Join-Path $EV '.closed'), (Get-Date).ToUniversalTime().ToString('s') + "Z`n", $utf8) }
   Invoke-WalkStep balances-after $false fund-request   # read back: both keys at 0 (not-funded, exit 4: expected)
+  # leftovers of an earlier, stopped run (LEFTOVER): after close-all each must be gone (closed) from the chain.
+  # Read from parsed RPC fields (getAccountInfo .result.value), never by matching text.
+  foreach ($ch in @("$env:LEFTOVER" -split '\s+' | Where-Object { $_ })) {
+    $rpcUrl = if ($env:RPC_URL) { $env:RPC_URL } else { 'https://api.devnet.solana.com' }
+    $state = 'unread'
+    try {
+      $body = '{"jsonrpc":"2.0","id":1,"method":"getAccountInfo","params":["' + $ch + '",{"encoding":"base64","commitment":"confirmed"}]}'
+      $res = Invoke-RestMethod -Uri $rpcUrl -Method Post -ContentType 'application/json' -Body $body -TimeoutSec 30
+      $state = if ($null -eq $res.result) { 'unread (no result)' } elseif ($null -eq $res.result.value) { 'closed by close-all (account gone)' } else { "STILL OPEN ($($res.result.value.lamports) lamports)" }
+    } catch { $state = "unread: $($_.Exception.Message)" }
+    $script:LEFTOVER_LINES += "leftover channel $ch (an earlier run stopped before its close-all): $state"
+    Add-Ev 'leftover.txt' $script:LEFTOVER_LINES[-1]
+  }
   if ($script:RC -eq 4) { $script:FAILS-- }
 }
 [void](Test-Egress 'end')
@@ -232,6 +247,7 @@ if (Test-Path -LiteralPath $ipsFile) {
   }
 }
 if ($script:FAULT_DEPOSITS) { [void]$md.AppendLine(''); [void]$md.AppendLine($script:FAULT_DEPOSITS) }
+foreach ($l in $script:LEFTOVER_LINES) { [void]$md.AppendLine(''); [void]$md.AppendLine($l) }
 [System.IO.File]::WriteAllText((Join-Path $EV 'RESULT.md'), $md.ToString(), $utf8)
 Write-Host $md.ToString()
 Write-Host "failed steps: $($script:FAILS)"
