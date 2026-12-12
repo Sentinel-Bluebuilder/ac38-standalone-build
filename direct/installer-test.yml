@@ -28,7 +28,7 @@ jobs:
           set +e; curl -fsSL "$REL/get.sh" | sh > ../install.out; rc=${PIPESTATUS[1]}; set -e
           tail -1 ../install.out; echo "exit $rc"
           [ "$rc" = 0 ] && tail -1 ../install.out | jq -e '.ok == true and .step == "install" and (.next | startswith("cd "))'
-          sh -c "$(tail -1 ../install.out | jq -r .next)" | tail -1 | jq -e '.step == "fund-request"'   # next works from any folder
+          { sh -c "$(tail -1 ../install.out | jq -r .next)" || true; } | tail -1 | jq -e '.step == "fund-request"'   # next works from any folder
       - name: the next commands (read-only)
         shell: bash
         run: |

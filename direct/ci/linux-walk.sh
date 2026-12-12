@@ -99,8 +99,10 @@ step() {
   if [ "$st_signs" = 1 ]; then sleep "$TX_GAP"; fi   # devnet rule: >= 7 s between transactions
 }
 routes() { { echo "## $1"; ip -4 route show 2>&1; ip -4 -brief addr 2>&1; } >> "$EV/routes-$2.txt"; }
+# the SHA-256 of the daemon that is running now (not of the file on disk): a step in between can replace it
+running_daemon() { for rd_p in $(pgrep -x sentinel-dvpnd); do sudo sha256sum "/proc/$rd_p/exe" | cut -c1-64; done | sort -u | tr '\n' ' ' | sed 's/ $//'; }
 connected() {   # <protocol>: the connect line's IPs for the PROOF row
-  printf '%s\n' "$LAST" | jq -c --arg p "$1" '{protocol: $p, ran: .protocol, beforeIp, exitIp, proxy, nodeIp, node, session, channel}' \
+  printf '%s\n' "$LAST" | jq -c --arg p "$1" --arg d "$(running_daemon)" '{protocol: $p, ran: .protocol, beforeIp, exitIp, proxy, nodeIp, node, session, channel, daemon: $d}' \
     >> "$EV/ips.jsonl" 2>/dev/null || echo "{\"protocol\":\"$1\",\"note\":\"no JSON line\"}" >> "$EV/ips.jsonl"
 }
 
