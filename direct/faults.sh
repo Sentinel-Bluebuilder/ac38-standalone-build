@@ -50,6 +50,15 @@ RPCU=${RPC_URL:-https://api.devnet.solana.com}
 MINT=Hen2LVP6KooGaXEvdSyCHWghsEY4gLLn7wix8z6zHFSa
 jr() { curl -s -m 20 "$RPCU" -H 'content-type: application/json' -d "$1"; }
 rpc_miss() { echo "holder lookup ($1) on $RPCU: $(printf '%s' "${2:-(no reply)}" | tr '\n' ' ' | cut -c1-300)" >&2; }
+# the run's own keys are never the holder: close-all refuses --to its own owner (its own deposits are often the
+# mint's latest transactions). Read through lib.sh, as SOCK is; a key it cannot read is left out of the list.
+SELF_ADDRS=""
+for sa in owner_address device_address; do   # one at a time: a key that cannot be read ends only its own subshell
+  SELF_ADDRS="$SELF_ADDRS $(INSTANCE=$INSTANCE sh -c ". direct/lib.sh; $sa" direct/status.sh 2>/dev/null 3>/dev/null | tail -1)"
+done
+SELF_ADDRS=$(printf '%s' "$SELF_ADDRS" | tr -s ' ')
+[ -n "${SELF_ADDRS# }" ] || echo "could not read this run's own owner/device addresses; the holder lookup may pick them" >&2
+not_self() { case " $SELF_ADDRS " in *" $1 "*) echo "holder lookup: skipped $1 (this run's own key)" >&2; return 1 ;; esac; return 0; }
 holder_largest() {
   hl_r=$(jr "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"getTokenLargestAccounts\",\"params\":[\"$MINT\"]}")
   hl_ta=$(printf '%s' "$hl_r" | jq -r '.result.value[0].address // empty' 2>/dev/null)
@@ -57,6 +66,7 @@ holder_largest() {
   hl_r=$(jr "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"getAccountInfo\",\"params\":[\"$hl_ta\",{\"encoding\":\"jsonParsed\"}]}")
   hl_o=$(printf '%s' "$hl_r" | jq -r '.result.value.data.parsed.info.owner // empty' 2>/dev/null)
   [ -n "$hl_o" ] || { rpc_miss getAccountInfo "$hl_r"; return 0; }
+  not_self "$hl_o" || return 0
   printf '%s' "$hl_o"
 }
 holder_recent() {
@@ -68,6 +78,7 @@ holder_recent() {
     printf '%s' "$hr_t" | jq -e '.result' >/dev/null 2>&1 || { rpc_miss getTransaction "$hr_t"; sleep 1; continue; }
     for hr_o in $(printf '%s' "$hr_t" | jq -r --arg m "$MINT" '.result.meta.postTokenBalances[]?
         | select(.mint == $m and .owner != null and ((.uiTokenAmount.amount // "0") | tonumber) > 0) | .owner' 2>/dev/null); do
+      not_self "$hr_o" || continue
       if python3 -I direct/soltx.py oncurve "$hr_o"; then printf '%s' "$hr_o"; return 0; fi
     done
     sleep 1
@@ -122,6 +133,12 @@ case "\$*" in
 esac
 if [ -n "\${FX_HANG_MATCH:-}" ]; then
   case "\$*" in *\$FX_HANG_MATCH*) : > "$FX/hanging"; sleep 30; exit 1 ;; esac
+fi
+if [ -n "\${FX_SEQ_MATCH:-}" ]; then   # the same command twice: FX_SEQ_OUT1 the first time, FX_SEQ_OUT2 after
+  case "\$*" in *\$FX_SEQ_MATCH*)
+    n=\$(cat "$FX/seq" 2>/dev/null || echo 0); n=\$((n + 1)); echo "\$n" > "$FX/seq"
+    if [ "\$n" = 1 ]; then printf '%s\n' "\$FX_SEQ_OUT1"; else printf '%s\n' "\$FX_SEQ_OUT2"; fi; exit 0 ;;
+  esac
 fi
 if [ -n "\${FX_MATCH2:-}" ]; then
   case "\$*" in *\$FX_MATCH2*) printf '%s\n' "\$FX_OUT2"; exit 0 ;; esac
@@ -321,15 +338,17 @@ fx  build-unsupported-os unsupported-os FX_OS=Darwin sh direct/build.sh      # r
 ok_case help-on-darwin   0 ''         FX_OS=Darwin sh direct/install.sh --help   # help still works on another OS
 # parse: every script parses under bash -n and bash --posix -n (a uname shim cannot catch a parse error), and has
 # no `$(case` (bash 3.2, macOS /bin/sh, cannot parse a bare `pattern)` inside $( ); bash 5 here accepts it)
-why=""
+why=""; nparse=0
 for f in direct/*.sh direct/macos/*.sh install.sh; do
+  if [ ! -f "$f" ]; then echo "parse-all: $f is not in this checkout (the build-repo mirror has no top-level install.sh)" >&2; continue; fi
+  nparse=$((nparse + 1))
   bash -n "$f" 2>/dev/null || why="$why $f:bash-n;"
   bash --posix -n "$f" 2>/dev/null || why="$why $f:posix-n;"
   bad=$(grep -nE '^[^#]*[$][(]case .* in ' "$f" | cut -d: -f1 | tr '\n' ' ')   # code lines only, not comments
   [ -z "$bad" ] || why="$why $f:\$(case at line $bad;"
 done
 if [ -z "$why" ]; then PASS=$((PASS + 1)); v=PASS; else FAILN=$((FAILN + 1)); v="FAIL:$why"; fi
-printf '%-22s %s | %s\n' parse-all "bash -n + bash --posix -n + no \$(case, $(ls direct/*.sh direct/macos/*.sh install.sh | wc -l) files" "$v" | tee -a "$LOG"
+printf '%-22s %s | %s\n' parse-all "bash -n + bash --posix -n + no \$(case, $nparse files" "$v" | tee -a "$LOG"
 # INSTANCE you set is kept in next (an instance with no device key: no-device, next = install with INSTANCE=)
 out=$(env PATH="$FX/bin:$PATH" INSTANCE=fxzz sh direct/fund-request.sh 2>"$FX/instance-carry.err" </dev/null); rc=$?
 check instance-carry     no-device "$rc" "$(printf '%s\n' "$out" | tail -1)"
@@ -378,6 +397,24 @@ i=0; while [ $i -lt 30 ] && [ ! -S "$SOCK" ]; do sleep 1; i=$((i + 1)); done
 # ─── RPC ───
 fx  rpc-429-read         rpc-busy     FX_MATCH='program params' FX_ERR="$E429" sh direct/refund.sh
 fx  rpc-429-start        rpc-busy     FX_START_ERR="$E429" sh direct/connect.sh --yes
+# node-unreachable: the deposit opened, then the node's /v1/sessions timed out. The channel lookup before the
+# start finds none (a new channel), the one after finds it open: money open, next refund.sh. Not confirmed: unclear.
+ESILENT='error: calling daemon: rpc error: code = FailedPrecondition desc = failed precondition: opening session: Post "https://192.0.2.1:8447/v1/sessions": performing request: context deadline exceeded (Client.Timeout exceeded while awaiting headers)'
+for nu in "node-unreachable node-unreachable open [{\"address\":\"FaultsShimChannel\",\"value\":{\"status\":0}}]" \
+          "node-silent-no-channel rpc-unavailable unclear []"; do
+  set -f; set -- $nu; set +f
+  rm -f "$FX/seq"
+  out=$(env PATH="$FX/bin:$PATH" FX_SEQ_MATCH='channel search' FX_SEQ_OUT1='[]' FX_SEQ_OUT2="$4" FX_START_ERR="$ESILENT" \
+    sh direct/connect.sh --yes 2>"$FX/$1.err" </dev/null); rc=$?
+  j=$(printf '%s\n' "$out" | tail -1)
+  check "$1" "$2" "$rc" "$j"
+  m=$(printf '%s' "$j" | jq -r '.money // empty' 2>/dev/null); nx=$(printf '%s' "$j" | jq -r '.next // empty' 2>/dev/null)
+  if [ "$m" = "$3" ] && { [ "$1" != node-unreachable ] || [ "$nx" = "sh direct/refund.sh" ]; }; then PASS=$((PASS + 1)); v=PASS
+  else FAILN=$((FAILN + 1)); v="FAIL: money=$m (want $3) next=$nx"; fi
+  printf '%-22s money=%s next=%s | %s\n' "$1-money" "$m" "$nx" "$v" | tee -a "$LOG"
+done
+set --
+rm -f "$FX/seq"
 # W77: the daemon's "escrow below node minimum" → its own code, money none, and no node route left behind
 fx  escrow-below-min     escrow-below-minimum FX_START_ERR='error: opening channel: channel escrow below node minimum' sh direct/connect.sh --yes
 RT=${XDG_CACHE_HOME:-$HOME/.cache}/sentinel-direct/routes-$INSTANCE
@@ -469,8 +506,10 @@ fx  close-all-program    usage        sh direct/close-all.sh --to J52dyXW3a6mkat
 PDA=$("$REAL_DVPN" channel search --owner "$("$REAL_DVPN" key show owner | jq -r .public_key)" | jq -r '.[0].address // empty')
 [ -z "$PDA" ] || fx close-all-pda usage sh direct/close-all.sh --to "$PDA"   # a channel account: off the curve
 ok_case market-preview   2 'market: ' sh direct/connect.sh
-pv  payees-connect   '(.payees | any(.role == "deposit" and .payer == "owner" and .baseUnits > 0 and .comesBack == "unspent-part")) and (.payees | any(.role == "rent" and .payer == "device" and .lamports == 2169160)) and .feeLamports >= 5000 and .rentLamports >= 2169160'     sh direct/connect.sh
-pv  grant-cap-default '(.payees | map(select(.role == "deposit"))[0].baseUnits) as $e | (.what | contains("open grant cap \($e * 10) + delegate \($e * 10) base units")) and (.payees | any(.role == "rent" and .lamports == 1671320))' \
+# the auto-pick either opens a new channel (deposit + channel rent) or spends from an open one to that node
+# (no deposit, no rent): both are right; which one depends on what the wallet already holds
+pv  payees-connect   'if (.what | test("spend from open channel")) then (.payees == [] and .rentLamports == 0) else (.payees | any(.role == "deposit" and .payer == "owner" and .baseUnits > 0 and .comesBack == "unspent-part")) and (.payees | any(.role == "rent" and .payer == "device" and .lamports == 2169160)) and .feeLamports >= 5000 and .rentLamports >= 2169160 end'     sh direct/connect.sh
+pv  grant-cap-default '(.payees | map(select(.role == "deposit"))[0].baseUnits) as $e | (if $e == null then (.what | test("open grant cap [0-9]+ \\+ delegate [0-9]+ base units")) else (.what | contains("open grant cap \($e * 10) + delegate \($e * 10) base units")) end) and (.payees | any(.role == "rent" and .lamports == 1671320))' \
     FX_MATCH='grant search' FX_OUT='[]' sh direct/connect.sh
 pv  payees-fund-dev  '.payees == [.payees[0]] and .payees[0].role == "transfer" and .payees[0].payer == "owner" and .payees[0].lamports == 1000000 and .feeLamports == 5000 and .rentLamports == 0'     sh direct/fund-device.sh --sol 0.001
 CH_OPEN="2$(printf "%042d" 0 | tr 0 1)"; CH_DUE="3$(printf "%042d" 0 | tr 0 1)"   # synthetic channels, built at run time
@@ -507,7 +546,8 @@ NODE_OK_PRICE=$($REAL_DVPN node show "$NODE_OK" 2>/dev/null | jq -r '.value.chan
 out=$(env PATH="$FX/bin:$PATH" FX_MATCH='node search' \
   FX_OUT="[{\"address\":\"$NO_TA\",\"value\":{\"channel_price_per_gb\":1,\"protocols\":63}},{\"address\":\"$NODE_OK\",\"value\":{\"channel_price_per_gb\":${NODE_OK_PRICE:-0},\"protocols\":1}}]" \
   MAX_PRICE=500 sh direct/connect.sh 2>"$FX/pick-single.err" </dev/null); rc=$?
-to=$(printf '%s\n' "$out" | tail -1 | jq -r '[.payees[]? | select(.role == "deposit") | .to][0] // .next // empty' 2>/dev/null)
+# the node is in `what` both for a new channel ("… channel to node X") and an open one ("… to node X"); never parse `next`
+to=$(printf '%s\n' "$out" | tail -1 | jq -r '[.payees[]? | select(.role == "deposit") | .to][0] // ((.what // "") | capture("node (?<n>[1-9A-HJ-NP-Za-km-z]{32,44})").n) // empty' 2>/dev/null)
 if [ "$rc" = 2 ] && [ "$to" = "$NODE_OK" ]; then PASS=$((PASS + 1)); v=PASS; else FAILN=$((FAILN + 1)); v="FAIL: rc=$rc deposit to=$to (want $NODE_OK, not the multi-protocol $NO_TA)"; fi
 printf '%-22s deposit to=%s | %s\n' pick-single-protocol "$to" "$v" | tee -a "$LOG"
 
@@ -580,7 +620,7 @@ check unsupported-cpu unsupported-arch "$rc" "$(printf '%s\n' "$out" | tail -1)"
 chmod 644 "$FX/k-644.json"
 kf() { # kf <case> <want code> <env...>: install.sh as root via sudo (SUDO_USER = you)
   name=$1; want=$2; shift 2
-  out=$(/usr/bin/sudo env "$@" sh direct/install.sh 2>"$FX/$name.err" </dev/null); rc=$?
+  out=$(/usr/bin/sudo env ${BUNDLE_DIR:+"BUNDLE_DIR=$BUNDLE_DIR"} "$@" sh direct/install.sh 2>"$FX/$name.err" </dev/null); rc=$?
   check "$name" "$want" "$rc" "$(printf '%s\n' "$out" | tail -1)"
 }
 # standalone bundle (BUNDLE_DIR) and SKIP_PROTOCOLS: every refusal comes before anything is installed
@@ -597,7 +637,7 @@ kf  keyfile-not-a-key    usage         KEYFILE="$FX/k-bad.json"
 kf  keyfile-install-none keyfile-missing KEYFILE="$FX/k-none.json"
 kf  keyfile-owner-differs wrong-account KEYFILE="$FX/k-same.json" OWNER="$NO_TA"
 kf  keyfile-other-key    wrong-account KEYFILE="$FX/k-other.json"
-ok_case keyfile-same     0 'already holds' /usr/bin/sudo env KEYFILE="$FX/k-same.json" sh direct/install.sh
+ok_case keyfile-same     0 'already holds' /usr/bin/sudo env ${BUNDLE_DIR:+"BUNDLE_DIR=$BUNDLE_DIR"} KEYFILE="$FX/k-same.json" sh direct/install.sh
 fx_shred "$FX"/k-*.json
 i=0; while [ $i -lt 30 ] && [ ! -S "$SOCK" ]; do sleep 1; i=$((i + 1)); done
 

@@ -4,6 +4,7 @@
 # Two jobs, so the long, billed runner does only the money walk:
 #   checks  short, signs nothing: install from the bundle + install state (faults.sh runs in walk: it needs the daemon)
 #   walk    long: install, fund, the 6-protocol walk, close-all after the 2 h close grace (timeout 300 min)
+#   close   (jobs=close, walk job only): install with the owner key, then close-all through the grace
 # Spends devnet money from the WALK_KEY_MAC secret (set by the LEAD from the key file; nobody else sees it).
 # Bundle: EITHER the final release directory (bundle_url: SHA256SUMS + standalone-darwin-arm64.tar.gz), OR, until it
 # is published, a merge done here (merge-bundle.sh): the LEAD's base tarball (base_url, pinned by base_sha256: bin/,
@@ -34,11 +35,14 @@ on:
       protocols:
         description: 'protocols, the first gets the full walk'
         default: 'wireguard amneziawg openvpn v2ray xray hysteria2'
+      node:
+        description: 'pin every connect to this node address (a single-cell re-run); empty = cheapest under the cap'
+        default: ''
       jobs:
-        description: 'both | checks | walk'
+        description: 'both | checks | walk | close (close = install + close-all through the grace, to recover deposits)'
         default: 'both'
         type: choice
-        options: [both, checks, walk]
+        options: [both, checks, walk, close]
 
 permissions:
   contents: read
@@ -53,7 +57,7 @@ env:
 
 jobs:
   checks:
-    if: inputs.jobs != 'walk'
+    if: inputs.jobs == 'both' || inputs.jobs == 'checks'
     runs-on: macos-15
     timeout-minutes: 40
     env:
@@ -117,6 +121,9 @@ jobs:
     timeout-minutes: 300
     env:
       EV: ${{ github.workspace }}/evidence
+      # optional private devnet RPC; empty = the public RPC (walk.sh retries its refusals). Never in $EV: the scrub
+      # step below replaces it before the (public) artifact upload and fails closed if any trace is left.
+      RPC_URL: ${{ secrets.WALK_RPC_URL }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -150,9 +157,11 @@ jobs:
         env:
           TO: ${{ inputs.to }}
           PROTOCOLS: ${{ inputs.protocols }}
+          NODE: ${{ inputs.node }}
+          MODE: ${{ inputs.jobs == 'close' && 'close' || 'walk' }}
         run: |
           if [ -z "$BUNDLE_URL_IN" ]; then export BUNDLE_DIR="$RUNNER_TEMP/bundle"; else export BUNDLE_URL="$BUNDLE_URL_IN"; fi
-          MODE=walk /bin/bash direct/macos/ci/walk.sh
+          /bin/bash direct/macos/ci/walk.sh
       - name: summary
         if: always()
         run: cat "$EV/RESULT.md" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || echo 'no RESULT.md' >> "$GITHUB_STEP_SUMMARY"
@@ -191,8 +200,39 @@ jobs:
           rm -P "$KEYFILE" 2>/dev/null || rm -f "$KEYFILE"
           rm -P "$HOME/.sentinel-dvpn/keys/owner.json" 2>/dev/null || echo 'no owner key copy in HOME'
           [ ! -e "$KEYFILE" ] && echo 'key file deleted'
-      - uses: actions/upload-artifact@v4
+      # Artifacts here are PUBLIC and GitHub masks only the logs, not artifact files: replace the RPC secret (the
+      # https and wss forms, and its api-key value) in every evidence file, then fail closed if any trace is left.
+      - name: scrub the RPC secret from the evidence (always)
+        id: scrub
         if: always()
+        run: |
+          [ -n "$RPC_URL" ] || { echo 'no RPC secret: nothing to scrub'; exit 0; }
+          [ -d "$EV" ] || { echo 'no evidence dir'; exit 0; }
+          rc=0
+          python3 -I - "$EV" <<'PY' || rc=$?
+          import os, re, sys
+          u = os.environ['RPC_URL']
+          w = re.sub(r'^https:', 'wss:', re.sub(r'^http:', 'ws:', u))
+          k = re.search(r'[?&]api[-_]?key=([^&]+)', u)
+          needles = [x for x in {u, w, k.group(1) if k else ''} if len(x) >= 8]
+          n = 0
+          for root, _, files in os.walk(sys.argv[1]):
+              for f in files:
+                  p = os.path.join(root, f)
+                  b = open(p, 'rb').read(); o = b
+                  for x in sorted(needles, key=len, reverse=True):
+                      b = b.replace(x.encode(), b'***')
+                  if b != o:
+                      open(p, 'wb').write(b); n += 1
+          left = [os.path.join(r, f) for r, _, fs in os.walk(sys.argv[1]) for f in fs
+                  if any(x.encode() in open(os.path.join(r, f), 'rb').read() for x in needles)]
+          print(f'scrub: {n} file(s) changed, {len(needles)} form(s) of the secret')
+          if left:
+              print(f'::error::the RPC secret is still in {len(left)} evidence file(s)'); sys.exit(1)
+          PY
+          [ "$rc" = 0 ] || { echo 'scrub failed: deleting the evidence so nothing is uploaded'; rm -rf "$EV"; exit 1; }
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.scrub.outcome == 'success'
         with:
           name: standalone-macos-evidence
           path: ${{ github.workspace }}/evidence

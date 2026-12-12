@@ -148,7 +148,9 @@ if [ -n "$CHANNEL" ]; then
   WHAT="${WHAT}$PROTOCOL: spend from open channel $CHANNEL to node $NODE ($PRICE base units/GB; no new deposit)"
   FEE_NOTE="reusing channel $CHANNEL sends no new transaction; the node redeems your signed vouchers itself"
 else
-  WHAT="${WHAT}$PROTOCOL: deposit $ESCROW base units ($(tdvpn "$ESCROW") tDVPN = $UNITS GB) into a new channel to node $NODE ($(tdvpn "$PRICE") tDVPN/GB; device pays ~0.0022 SOL rent, back on close)"
+  # what the deposit buys: UNITS GB by default, less when ESCROW was set below that (e.g. one 100 MB block)
+  if [ "$PRICE" -gt 0 ] && [ "$ESCROW" != "$((UNITS * PRICE))" ]; then BUYS="$((ESCROW * 1000 / PRICE)) MB"; else BUYS="$UNITS GB"; fi
+  WHAT="${WHAT}$PROTOCOL: deposit $ESCROW base units ($(tdvpn "$ESCROW") tDVPN = $BUYS) into a new channel to node $NODE ($(tdvpn "$PRICE") tDVPN/GB; device pays ~0.0022 SOL rent, back on close)"
   payee deposit "$NODE" "$ESCROW" 0 unspent-part owner
   payee rent "new channel account (program $PROGRAM_ID)" 0 "$RENT_CHANNEL" yes device
   if [ "$(try none sentinel-dvpn user search --owner "$OWNER" | jq 'length')" = 0 ]; then
@@ -207,7 +209,21 @@ else
   TRY_ERR_FILE=$(mktemp)
   if ! OUT=$(TRY_ERR_FILE=$TRY_ERR_FILE try_raw dclient start --instance "$INSTANCE" --node "$NODE" --new-channel --mode voucher --escrow-base-units "$ESCROW"); then
     ERR1=$(cat "$TRY_ERR_FILE"); rm -f "$TRY_ERR_FILE"
-    is_rpc_busy "$ERR1" || classify "$(squash "$ERR1")" unclear
+    if ! is_rpc_busy "$ERR1"; then
+      # node-unreachable: the deposit went through but the node's own session endpoint never answered. Only when
+      # an open channel to this node is confirmed on chain; a failed or empty lookup stays rpc-unavailable/unclear.
+      case $ERR1 in *"/v1/sessions"*)
+        case $ERR1 in *"deadline exceeded"*|*"Timeout exceeded"*|*"timed out"*|*"connection refused"*|*"no route to host"*)
+          SILENT=$(try unclear sentinel-dvpn channel search --owner "$OWNER" --node "$NODE" \
+            | jq -r '[.[] | select(.value.status == 0)][0].address // empty')
+          [ -z "$SILENT" ] || fail "$E_OTHER" node-unreachable \
+            "node $NODE never answered the session start; the deposit is open in channel $SILENT ($(squash "$ERR1"))" \
+            "sh direct/refund.sh" open \
+            "A deposit is open in channel $SILENT: sh direct/refund.sh --yes starts its close, and the unused part comes back after the 2 h close wait. Pick another node with NODE=." ;;
+        esac ;;
+      esac
+      classify "$(squash "$ERR1")" unclear
+    fi
     echo "RPC busy (429) on client start: checking for a channel, then retrying once in 30 s" >&2
     sleep 30
     # the first try may have opened a deposit: a failure of this read is money unclear, not none

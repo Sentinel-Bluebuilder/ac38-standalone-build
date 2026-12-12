@@ -47,7 +47,7 @@ names the exact ones):
 | Exit | Meaning | Example `code` |
 |---|---|---|
 | 0 | ok | |
-| 1 | failed (every code not listed below) | `session-active`, `device-sol`, `device-permission`, `node-gone`, `node-stale`, `no-nodes`, `daemon-unavailable`, `tunnel-failed`, `close-wait`, `unknown`, and `rpc-unavailable` when money is not `none` |
+| 1 | failed (every code not listed below) | `session-active`, `device-sol`, `device-permission`, `node-gone`, `node-stale`, `node-unreachable`, `no-nodes`, `daemon-unavailable`, `tunnel-failed`, `close-wait`, `unknown`, and `rpc-unavailable` when money is not `none` |
 | 2 | needs `--yes` (a preview; nothing was signed) | `needsConfirm` |
 | 3 | usage (Path A prints no JSON here; Path B does) | `usage`, `needs-root`, `tool-missing`, `escrow-too-small`, `escrow-below-minimum`, `protocol-missing` (with money `none`; else 1), `unsupported-arch` |
 | 4 | needs you or your funder; nothing was paid | `not-funded`, `spending-limit`, `price-cap`, `no-wallet`, `keyfile-missing`, `no-token-account` |
@@ -83,6 +83,7 @@ name; codes with no Path A twin are Path B only:
 | `escrow-below-minimum` | (none) | `connect.sh`: the daemon refused the channel open ("channel escrow below node minimum") before any deposit; money `none`, and the node routes connect.sh added are removed. `next`: `env -u ESCROW sh direct/connect.sh` (W77) |
 | `unsupported-arch` | (none: the apps ship x64 Linux/Windows and Apple silicon macOS) | `install`: the standalone bundle has no build for this CPU (today: linux-amd64, windows-amd64, darwin-arm64); exit 3, money `none`; `next` names the app for this OS |
 | `protocol-mismatch` | Path B only | `connect.sh`: the node lists several protocols and started a different one; a deposit is open (money `open`, exit 1); `next` = `sh direct/disconnect.sh && sh direct/refund.sh`. Without `NODE=`, connect picks single-protocol nodes first |
+| `node-unreachable` | Path B only | `connect.sh`/`connect.ps1`: the deposit opened (channel on chain) but the node never answered the session start (`/v1/sessions` timed out). Money `open` (not `unclear`: the channel is known), exit 1; `next` = `sh direct/refund.sh` (Windows: `refund.ps1`), which starts the close; the deposit comes back after the 2 h close wait. Pick another node with `NODE=` |
 | `protocol-missing` | Path B only | the daemon cannot find `PROTOCOL`'s programs (doctor rows `service_binaries_<p>` / `service_userspace_<p>`, or "binary not found" at session start); `next` = `sudo sh direct/install.sh`, then the same command |
 | `no-nodes` (per protocol) | `no-nodes` | `connect.sh`: no live node of `PROTOCOL`; `next` names a protocol that has live nodes (`PROTOCOL=<p> sh direct/connect.sh`), else `sleep 60` and the same command |
 

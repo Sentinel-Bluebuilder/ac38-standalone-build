@@ -7,7 +7,11 @@
 #   KEYFILE=<0600 owner key file>  TO=<close-all address>  EV=<evidence dir>
 #   BUNDLE_DIR=<unpacked standalone-darwin-arm64>  or  BUNDLE_URL=<release dir with SHA256SUMS>
 #   PROTOCOLS="wireguard amneziawg openvpn v2ray xray hysteria2"   (the first one gets the full walk)
-#   MODE=checks | walk (default walk)
+#   MODE=checks | walk | close (default walk). close: install with the owner key, then close-all through the grace
+#     (recovers a walk that stopped with deposits open; refund.sh signs with the owner key, so a new device is fine)
+#   NODE=<node address>   pin every connect to one node (a single-cell re-run), else the cheapest under the cap
+#   RPC_URL=<devnet RPC>  optional (a secret): the daemon config [rpc] url/ws_url and, through lib.sh, the CLI.
+#     Unset: the public devnet RPC, with the retries below. Its value is never written to $EV.
 #   CLOSE_WAIT_MAX=9000 s for the 2 h close grace
 #
 # Two jobs, so the long (billed) runner does only the money walk:
@@ -28,7 +32,7 @@ set -u
 
 : "${KEYFILE:?KEYFILE must name the 0600 owner key file}"
 MODE=${MODE:-walk}
-case $MODE in checks) ;; walk) : "${TO:?TO must be the close-all address}" ;; *) echo "MODE must be checks or walk" >&2; exit 3 ;; esac
+case $MODE in checks) ;; walk|close) : "${TO:?TO must be the close-all address}" ;; *) echo "MODE must be checks, walk or close" >&2; exit 3 ;; esac
 EV=${EV:-evidence}
 PROTOCOLS=${PROTOCOLS:-wireguard amneziawg openvpn v2ray xray hysteria2}
 CLOSE_WAIT_MAX=${CLOSE_WAIT_MAX:-9000}
@@ -83,6 +87,67 @@ fi
   echo '## config kill_switch'; sudo grep '^kill_switch' "/Library/Application Support/sentinel-dvpn/c1/config.toml" 2>&1
 } > "$EV/install-state.txt" 2>&1
 
+# ─── 1b. RPC: a private RPC_URL goes into the daemon's config (the daemon reads [rpc] url/ws_url, not the env) ───
+if [ "$RC" = 0 ] && [ -n "${RPC_URL:-}" ]; then
+  CFG="/Library/Application Support/sentinel-dvpn/c1/config.toml"
+  T=$(mktemp "${RUNNER_TEMP:-/tmp}/cfg.XXXXXX")
+  if sudo cat "$CFG" | U="$RPC_URL" awk '
+      BEGIN { u = ENVIRON["U"]; w = u; sub(/^https:/, "wss:", w); sub(/^http:/, "ws:", w) }
+      /^\[/ { s = ($0 == "[rpc]") }
+      s && /^url[ \t]*=/    { print "url = \x27" u "\x27"; nu++; next }
+      s && /^ws_url[ \t]*=/ { print "ws_url = \x27" w "\x27"; nw++; next }
+      { print }
+      END { if (nu != 1 || nw != 1) exit 1 }' > "$T" && sudo cp "$T" "$CFG"; then
+    echo "rpc: the daemon config uses the RPC_URL secret (value not recorded)" | tee -a "$EV/rpc.txt" >&2
+  else
+    echo "rpc: could not set [rpc] url/ws_url in the daemon config; the daemon stays on the public RPC" | tee -a "$EV/rpc.txt" >&2
+  fi
+  rm -P "$T" 2>/dev/null || rm -f "$T"
+else
+  echo "rpc: public devnet RPC (no RPC_URL secret)" >> "$EV/rpc.txt"
+fi
+
+# a failed try that a later try of the same step replaced does not count: its number goes here
+SUPERSEDED=" "
+transient() { case $1 in rpc-busy|rpc-unavailable) return 0 ;; esac; return 1; }
+
+# connect_cell <protocol>: up to 3 tries, only while the answer is an RPC refusal with money none (nothing open)
+connect_cell() {
+  local p=$1 t=1 c m
+  while :; do
+    step "connect-$p$([ $t = 1 ] || echo "-try$t")" 1 env PROTOCOL="$p" NODE="${NODE:-}" ESCROW="$WALK_ESCROW" ALLOWANCE="$WALK_ALLOWANCE" MAX_PRICE="$WALK_MAX_PRICE" sh direct/connect.sh --yes
+    [ "$RC" != 0 ] || return 0
+    c=$(printf '%s' "$LAST" | jq -r '.code // ""' 2>/dev/null) || c=""
+    m=$(printf '%s' "$LAST" | jq -r '.money // ""' 2>/dev/null) || m=""
+    transient "$c" && [ "$m" = none ] && [ $t -lt 3 ] || return 0
+    SUPERSEDED="$SUPERSEDED$N "
+    echo "connect-$p: $c with money none; try $((t + 1)) in $((t * 60)) s" >&2
+    sleep $((t * 60)); t=$((t + 1))
+  done
+}
+
+# close_out: close-all until ok. close-wait = a close is in its 2 h grace (wait 10 min); an RPC refusal = wait 1 min
+# (at most 15 in a row). Every earlier try is superseded by the last one.
+close_out() {
+  local i=1 busy=0 c w t0
+  t0=$(date +%s)
+  while :; do
+    step "close-all-$i" 1 sh direct/close-all.sh --to "$TO" --yes
+    [ "$RC" != 0 ] || break
+    c=$(printf '%s' "$LAST" | jq -r '.code // ""' 2>/dev/null) || c=""
+    case $c in
+      close-wait) w=600; busy=0 ;;
+      rpc-busy|rpc-unavailable) busy=$((busy + 1)); w=60; [ $busy -le 15 ] || { echo "close-all: $busy RPC refusals in a row; stopping" >&2; break; } ;;
+      *) echo "close-all: $c is not a wait; stopping (see the step's next)" >&2; break ;;
+    esac
+    [ $(( $(date +%s) - t0 )) -lt "$CLOSE_WAIT_MAX" ] || { echo "close-all: not done after $CLOSE_WAIT_MAX s" >&2; break; }
+    SUPERSEDED="$SUPERSEDED$N "
+    sleep "$w"; i=$((i + 1))
+  done
+  # close-all ok = both keys swept: the always() rescue step has nothing to do
+  [ "$RC" = 0 ] && : > "$EV/.closed"
+}
+
 if [ "$RC" = 0 ] && [ "$MODE" = walk ]; then
   # ─── 2. money ───
   step fund-request 0 sh direct/fund-request.sh
@@ -91,7 +156,7 @@ if [ "$RC" = 0 ] && [ "$MODE" = walk ]; then
   # ─── 3. the proof run: the first protocol in full, then connect + disconnect for the rest ───
   FIRST=1
   for p in $PROTOCOLS; do
-    step "connect-$p" 1 env PROTOCOL="$p" ESCROW="$WALK_ESCROW" ALLOWANCE="$WALK_ALLOWANCE" MAX_PRICE="$WALK_MAX_PRICE" sh direct/connect.sh --yes
+    connect_cell "$p"
     if [ "$RC" = 0 ]; then
       printf '%s\n' "$LAST" | jq -c --arg p "$p" '{protocol: $p, beforeIp, exitIp, proxy, nodeIp, node, session, channel}' >> "$EV/ips.jsonl" 2>/dev/null \
         || echo "{\"protocol\":\"$p\",\"note\":\"no JSON\"}" >> "$EV/ips.jsonl"
@@ -104,7 +169,7 @@ if [ "$RC" = 0 ] && [ "$MODE" = walk ]; then
   done
 
   # ─── 3b. faults.sh (no money; it stops, restarts and reinstalls the daemon): only now is a daemon running ───
-  step faults 0 env LOG="$EV/faults.log" sh direct/faults.sh
+  step faults 0 env LOG="$EV/faults.log" BUNDLE_DIR="${BUNDLE_DIR:-}" sh direct/faults.sh
   # faults.sh restarts the daemon itself; if it stopped part-way, start it again so close-all still has one
   if ! sudo launchctl print system/co.sentinel.direct.sentinel-dvpnd.c1 2>/dev/null | grep -q "state = running"; then
     echo "after faults: the daemon is not running; kickstart" | tee -a "$EV/faults-after.txt" >&2
@@ -112,25 +177,21 @@ if [ "$RC" = 0 ] && [ "$MODE" = walk ]; then
       || echo "after faults: kickstart failed (exit $?); close-all will report daemon-unavailable if it needs it" | tee -a "$EV/faults-after.txt" >&2
     sleep 10
   fi
+fi
 
-  # ─── 4. close-all: the first run starts the closes and stops with close-wait; wait out the grace ───
-  step close-all-1 1 sh direct/close-all.sh --to "$TO" --yes
-  t0=$(date +%s); i=2
-  while [ "$RC" != 0 ] && [ "$(printf '%s' "$LAST" | jq -r .code 2>/dev/null)" = close-wait ]; do
-    [ $(( $(date +%s) - t0 )) -lt "$CLOSE_WAIT_MAX" ] || { echo "close grace not over after $CLOSE_WAIT_MAX s" >&2; break; }
-    sleep 600
-    step "close-all-$i" 1 sh direct/close-all.sh --to "$TO" --yes; i=$((i + 1))
-  done
-  # close-all ok = both keys swept: the always() rescue step has nothing to do
-  [ "$RC" = 0 ] && : > "$EV/.closed"
-  # the close-wait retries are expected non-zero answers, not failures
-  if F2=$(jq -s '[.[] | select(.rc != 0) | select(((.name | startswith("close-all-")) and .code == "close-wait") | not)] | length' "$EV/steps.jsonl"); then
-    FAILS=$F2
-  else
-    echo "could not recount failures from steps.jsonl; keeping the raw count $FAILS" >&2
-  fi
-  step balances-after 0 sh direct/fund-request.sh   # read back: both keys at 0 (it reports not-funded, exit 4: expected)
-  [ "$RC" != 4 ] || FAILS=$((FAILS - 1))
+INSTALL_RC=$(sed -n 1p "$EV/01-install.rc" 2>/dev/null); INSTALL_RC=${INSTALL_RC:-1}
+if [ "$INSTALL_RC" = 0 ] && [ "$MODE" != checks ]; then
+  # ─── 4. close-all through the 2 h grace (walk: after the cells; close: straight after install) ───
+  close_out
+  # ─── 5. read back: both keys at 0 (fund-request reports not-funded, exit 4: expected) ───
+  step balances-after 0 sh direct/fund-request.sh
+  [ "$RC" != 4 ] || SUPERSEDED="$SUPERSEDED$N "
+fi
+# failures = non-zero steps that no later try replaced (and not the expected exit 4 of the read-back)
+if F2=$(jq -s --arg sup "$SUPERSEDED" '[.[] | select(.rc != 0) | select((" " + (.n | tostring) + " ") as $k | $sup | contains($k) | not)] | length' "$EV/steps.jsonl"); then
+  FAILS=$F2
+else
+  echo "could not recount failures from steps.jsonl; keeping the raw count $FAILS" >&2
 fi
 
 # ─── 6. key scan: no file in $EV may hold key bytes (the JSON array's first numbers, or the file itself) ───
