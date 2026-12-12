@@ -89,6 +89,25 @@ fi
   echo '## config kill_switch'; sudo grep '^kill_switch' "/Library/Application Support/sentinel-dvpn/c1/config.toml" 2>&1
 } > "$EV/install-state.txt" 2>&1
 
+# ─── 1a. the installed daemon and CLI must stay the bundle's: checked before every cell and after faults.sh ───
+# WANT_SUMS: the two lines of the bundle's own SHA256SUMS. With BUNDLE_URL there is no unpacked bundle here, so the
+# files install.sh just put down (it checked them) are the reference, and daemon-sha256.txt says so.
+WANT_SUMS=${RUNNER_TEMP:-/tmp}/daemon-want.txt
+if [ -n "${BUNDLE_DIR:-}" ]; then
+  grep -E '^[0-9a-f]{64} [ *]?bin/sentinel-dvpnd?$' "$BUNDLE_DIR/SHA256SUMS" | sed 's# [ *]*bin/#  #' > "$WANT_SUMS"; SUMS_FROM="the bundle's SHA256SUMS"
+else
+  ( cd /Library/SentinelDirect/bin && shasum -a 256 sentinel-dvpnd sentinel-dvpn ) > "$WANT_SUMS"; SUMS_FROM="the files right after install (BUNDLE_URL)"
+fi
+{ echo "## want, from $SUMS_FROM"; cat "$WANT_SUMS"; } > "$EV/daemon-sha256.txt"
+# same_daemon <when>: exit 1 when either file differs from the bundle's, or when there is nothing to compare with
+same_daemon() {
+  local rc=0
+  echo "## $1 $(date -u +%H:%M:%SZ)" >> "$EV/daemon-sha256.txt"
+  [ "$(grep -c . "$WANT_SUMS")" = 2 ] && ( cd /Library/SentinelDirect/bin && shasum -a 256 sentinel-dvpnd sentinel-dvpn && shasum -a 256 -c "$WANT_SUMS" ) >> "$EV/daemon-sha256.txt" 2>&1 || rc=1
+  if [ $rc = 0 ]; then echo '{"ok":true,"step":"same-daemon"}'; else echo '{"ok":false,"step":"same-daemon","code":"daemon-replaced","money":"none"}'; fi
+  return $rc
+}
+
 # ─── 1b. RPC: a private RPC_URL goes into the daemon's config (the daemon reads [rpc] url/ws_url, not the env) ───
 HOME_C1="/Library/Application Support/sentinel-dvpn/c1"
 CFG="$HOME_C1/config.toml"
@@ -181,6 +200,11 @@ if [ "$RC" = 0 ] && [ "$MODE" = checks ]; then
     set_rpc https://api.devnet.solana.com wss://api.devnet.solana.com || echo "probe: could not set the public RPC" | tee -a "$EV/rpc.txt" >&2
     step daemon-start-public-rpc 0 probe_start daemon-start-public-rpc
     wait "$VIEW"
+    step same-daemon 0 same_daemon "checks"
+    # negative control: one changed byte in a wanted hash must be refused
+    cp "$WANT_SUMS" "$WANT_SUMS.ok"; sed '1s/^.\{8\}/00000000/' "$WANT_SUMS.ok" > "$WANT_SUMS"
+    if same_daemon "negative control (must say FAILED)" > /dev/null; then echo "same_daemon passed a wrong hash" | tee "$EV/.probe-missing" >&2; fi
+    cp "$WANT_SUMS.ok" "$WANT_SUMS"
     step uninstall 0 bash direct/macos/ci/uninstall-test.sh   # last: the documented uninstall commands, checked
   else
     echo "probe: no owner line found for $OWN_ADDR; the daemon start was NOT checked" | tee -a "$EV/rpc.txt" >&2
@@ -237,6 +261,8 @@ if [ "$RC" = 0 ] && [ "$MODE" = walk ]; then
   FIRST=1
   KEEP=0
   for p in $PROTOCOLS; do
+    step "same-daemon-$p" 0 same_daemon "before $p"
+    [ "$RC" = 0 ] || { echo "the installed daemon is not the bundle's: no more cells, straight to close-all" | tee "$EV/stopped-early.txt" >&2; break; }
     connect_cell "$p"
     if [ "$FIRST" = 1 ] && [ "$RC" != 0 ] && [ "$(printf '%s' "$LAST" | jq -r '.money // ""' 2>/dev/null)" = none ]; then
       # a sweep now would only empty the wallet a retry needs. The rescue step returns the device SOL to the owner
@@ -256,6 +282,7 @@ if [ "$RC" = 0 ] && [ "$MODE" = walk ]; then
 
   # ─── 3b. faults.sh (no money; it stops, restarts and reinstalls the daemon): only now is a daemon running ───
   [ "$KEEP" = 1 ] || step faults 0 env ESCROW=5000000 LOG="$EV/faults.log" BUNDLE_DIR="${BUNDLE_DIR:-}" sh direct/faults.sh
+  [ "$KEEP" = 1 ] || step same-daemon-after-faults 0 same_daemon "after faults"
   # faults.sh restarts the daemon itself; if it stopped part-way, start it again so close-all still has one
   if [ "$KEEP" = 0 ] && ! sudo launchctl print system/co.sentinel.direct.sentinel-dvpnd.c1 2>/dev/null | grep -q "state = running"; then
     echo "after faults: the daemon is not running; kickstart" | tee -a "$EV/faults-after.txt" >&2
