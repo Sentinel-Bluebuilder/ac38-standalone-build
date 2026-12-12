@@ -17,7 +17,7 @@ set -eu
 
 RELEASE=@@RELEASE@@
 SUMS_SHA=@@SUMS_SHA@@
-AGAIN="curl -fsSL $RELEASE/get.sh | sh"
+AGAIN="curl -fsSL $RELEASE/get.sh | sh"   # main adds the settings you passed
 
 say() { printf '%s\n' "$*" >&2; }
 # One JSON line on stdout, like every script in direct/ (docs/DIRECT-REFERENCE.md).
@@ -30,6 +30,15 @@ sha() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else shasu
 
 # everything runs inside main, called on the last line: a download cut midway then runs nothing
 main() {
+# a rerun must keep your settings: without KEYFILE, for example, it would make a new owner key
+KEEP=""
+for v in DIR KEYFILE OWNER SKIP_PROTOCOLS KILL_SWITCH INSTANCE; do
+  eval "val=\${$v:-}"
+  [ -n "$val" ] || continue
+  case "$val" in *[\'\"\\]*) die 3 usage "$v may not hold quotes or backslashes" "$AGAIN" ;; esac
+  KEEP="$KEEP$v='$val' "
+done
+AGAIN="curl -fsSL $RELEASE/get.sh | ${KEEP}sh"
 DIR=${DIR:-$PWD/agentic-privacy}
 # the script changes folder below, so a relative path must be made absolute first
 case "$DIR" in /*) ;; *) DIR=$PWD/$DIR ;; esac
@@ -59,10 +68,12 @@ WANT=$(awk '$2 == "agentic-privacy-direct.tar.gz" { print $1; exit }' "$TMP/SHA2
 [ -n "$WANT" ] && [ "$(sha "$TMP/agentic-privacy-direct.tar.gz")" = "$WANT" ] \
   || die 5 checksum-mismatch "agentic-privacy-direct.tar.gz differs from SHA256SUMS; nothing installed" "$AGAIN"
 
-mkdir -p "$DIR"
+mkdir -p "$DIR" || die 1 unknown "could not make the folder $DIR" "$AGAIN"
 # an older copy of these scripts goes first, so no file that this release dropped stays behind
 if [ -f "$DIR/direct/install.sh" ] && [ -f "$DIR/direct/soltx.py" ]; then rm -rf "$DIR/direct"; fi
-tar -xzf "$TMP/agentic-privacy-direct.tar.gz" -C "$DIR"
+tar -xzf "$TMP/agentic-privacy-direct.tar.gz" -C "$DIR" || die 1 unknown "could not unpack the scripts into $DIR" "$AGAIN"
+# a later plain install.sh uses this same release (line 1: its URL, line 2: the SHA-256 of its SHA256SUMS)
+printf '%s\n%s\n' "$RELEASE" "$SUMS_SHA" > "$DIR/direct/RELEASE"
 say "scripts are in $DIR; installing (sudo asks for your password)"
 cd "$DIR"
 
@@ -75,7 +86,15 @@ set -- BUNDLE_URL="$RELEASE" BUNDLE_SUMS_SHA256="$SUMS_SHA"
 [ -n "${INSTANCE:-}" ] && set -- "$@" INSTANCE="$INSTANCE"
 rc=0
 # not the pipe of `curl | sh`: a command reading stdin would eat the rest (sudo asks on the terminal itself)
-sudo "$@" sh direct/install.sh </dev/null || rc=$?
+sudo "$@" sh direct/install.sh </dev/null > "$TMP/out" || rc=$?
+case "$(tail -n 1 "$TMP/out")" in
+  '{"ok":'*) ;;
+  *) cat "$TMP/out" >&2
+     [ "$rc" != 0 ] || rc=1
+     die "$rc" install-failed "the installer did not finish (sudo refused, or it was stopped)" "$AGAIN" ;;
+esac
+# the next commands run from $DIR, and your shell is not there: put the cd into "next"
+sed -e "\$ s|\"next\":\"|\"next\":\"cd $DIR \&\& |" "$TMP/out"
 [ "$rc" != 0 ] || say "run every next command from: cd $DIR"
 exit "$rc"
 }

@@ -181,6 +181,7 @@ if [ "$RC" = 0 ] && [ "$MODE" = checks ]; then
     set_rpc https://api.devnet.solana.com wss://api.devnet.solana.com || echo "probe: could not set the public RPC" | tee -a "$EV/rpc.txt" >&2
     step daemon-start-public-rpc 0 probe_start daemon-start-public-rpc
     wait "$VIEW"
+    step uninstall 0 bash direct/macos/ci/uninstall-test.sh   # last: the documented uninstall commands, checked
   else
     echo "probe: no owner line found for $OWN_ADDR; the daemon start was NOT checked" | tee -a "$EV/rpc.txt" >&2
     FAILS=$((FAILS + 1)); : > "$EV/.probe-missing"

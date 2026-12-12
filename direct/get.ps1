@@ -41,7 +41,7 @@
   }
   $id = [Security.Principal.WindowsIdentity]::GetCurrent()
   if (-not (New-Object Security.Principal.WindowsPrincipal($id)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-    Stop-Get 3 needs-root 'run this in PowerShell started with "Run as administrator"' "Start-Process powershell -Verb RunAs -ArgumentList '-NoExit','-NoProfile','-ExecutionPolicy','Bypass','-Command','$again'"
+    Stop-Get 3 needs-root 'run this in PowerShell started with "Run as administrator"; set KEYFILE and your other settings again in that window' "Start-Process powershell -Verb RunAs -ArgumentList '-NoExit','-NoProfile','-ExecutionPolicy','Bypass','-Command','$again'"
   }
 
   # a git clone holds the same files: replacing direct\ there would delete someone's uncommitted work
@@ -74,6 +74,8 @@
         Remove-Item -LiteralPath (Join-Path $dir 'direct') -Recurse -Force -ErrorAction Stop
       }
       Expand-Archive -LiteralPath $zip -DestinationPath $dir -Force -ErrorAction Stop
+      # a later plain install.ps1 uses this same release (line 1: its URL, line 2: the SHA-256 of its SHA256SUMS)
+      [System.IO.File]::WriteAllText((Join-Path $dir 'direct\RELEASE'), "$release`n$sumsSha`n", [System.Text.Encoding]::ASCII)
     } catch { Stop-Get 1 unknown "could not unpack the scripts into $dir ($($_.Exception.Message))" $again }
   } finally {
     Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
@@ -84,12 +86,23 @@
   # BUNDLE_SUMS_SHA256: install.ps1 downloads SHA256SUMS itself and must get this same file
   $oldUrl = $env:BUNDLE_URL; $oldSums = $env:BUNDLE_SUMS_SHA256
   $env:BUNDLE_URL = $release; $env:BUNDLE_SUMS_SHA256 = $sumsSha
-  $rc = 1
+  $rc = 1; $out = New-Object System.Collections.Generic.List[string]
   $ErrorActionPreference = 'Continue'   # install.ps1 logs to stderr; under Stop, 5.1 would end at its first line
   try {
-    & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File direct\install.ps1
+    & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File direct\install.ps1 | ForEach-Object { $out.Add([string]$_) }
     $rc = $LASTEXITCODE
   } finally { $env:BUNDLE_URL = $oldUrl; $env:BUNDLE_SUMS_SHA256 = $oldSums }   # $null removes the variable
+  $last = if ($out.Count) { $out[$out.Count - 1] } else { '' }
+  if (-not $last.StartsWith('{"ok":')) {
+    foreach ($l in $out) { [Console]::Error.WriteLine($l) }
+    Stop-Get $(if ($rc) { $rc } else { 1 }) install-failed 'the installer did not finish' $again
+  }
+  # the next commands run from $dir, and the caller's shell may not be there: put the Set-Location into "next"
+  $cd = (ConvertTo-Json -Compress "Set-Location -LiteralPath '$($dir.Replace("'", "''"))'; ").Trim('"')
+  $i = $last.IndexOf('"next":"')
+  if ($i -ge 0) { $last = $last.Insert($i + 8, $cd) }
+  for ($k = 0; $k -lt $out.Count - 1; $k++) { Write-Output $out[$k] }
+  Write-Output $last
   if ($rc -eq 0) { [Console]::Error.WriteLine("run every next command from: cd $dir") }
   if ($asFile) { exit $rc }
 }

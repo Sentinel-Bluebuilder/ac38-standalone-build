@@ -37,8 +37,8 @@ sh direct/connect.sh            # PREVIEW: says what it would sign and spend (ex
 sh direct/connect.sh --yes      # connect; prints {"ok":true,"exitIp":...}
 sh direct/status.sh             # look only: the live session, if any (signs nothing)
 sh direct/disconnect.sh         # stop (signs nothing)
-sh direct/refund.sh --yes       # get the unused deposit back (run again after the time it prints)
-sh direct/close-all.sh --to <address> --yes   # done: refund, revoke, send both keys' funds to <address>
+sh direct/refund.sh --yes       # get the unused deposit back: starts a 2 h wait; run it again after the time it prints
+sh direct/close-all.sh --to <address> --yes   # after that wait: refund, revoke, send both keys' funds to <address>
 ```
 
 - **Follow `next`.** Every script ends with one JSON line, and its `next` is the command to run, written for your system.
@@ -56,6 +56,8 @@ Set these before the command: `PROTOCOL=v2ray sh direct/connect.sh`, or on Windo
 | `PROTOCOL` | `wireguard`, `amneziawg`, `openvpn`, `v2ray`, `xray` or `hysteria2` | `wireguard` |
 | `ESCROW` | the deposit, in base units (1 tDVPN = 1000000). At least one 100 MB block: a tenth of the node's price per GB | the price of 1 GB |
 | `MAX_PRICE` | the most you accept, in tDVPN per GB | from the live market |
+| `UNITS` | how many GB one deposit pays for, when `ESCROW` is not set | 1 |
+| `ALLOWANCE` | **the spending cap:** the most the device may ever lock in deposits, in base units. A running total; refunds do not give it back | 10 deposits |
 | `NODE` | one node's address | the cheapest node that runs only your protocol |
 
 - **V2Ray and Xray change only the traffic you send through them.** They open a local SOCKS proxy instead of a system-wide
@@ -66,7 +68,7 @@ Set these before the command: `PROTOCOL=v2ray sh direct/connect.sh`, or on Windo
   of the deposit comes back after a 2 hour wait. Measured examples: "What a short session can cost" in
   [DIRECT-REFERENCE.md](DIRECT-REFERENCE.md).
 - **OpenVPN** has very few nodes on devnet. If none is under the price limit, the script may try a node that offers several
-  protocols and stop with `protocol-mismatch`.
+  protocols and stop with `protocol-mismatch`. A deposit is then open: run `disconnect`, then `refund --yes`.
 
 ## Already have a funded key file?
 
@@ -93,7 +95,8 @@ these scripts by itself.
 
 - `vpn_up` connects, `vpn_agent_status` looks, `vpn_down` disconnects and starts the refund. `vpn_up` and `vpn_down`
   only preview unless you pass `"yes": true`.
-- Set `MAX_PRICE`, `ESCROW` or `UNITS` in the server's environment to limit what an agent may spend: a request above them is refused.
+- To limit what an agent may spend, set these in the server's environment: `MAX_PRICE` and `UNITS` are upper limits (a
+  request above them is refused), and `ESCROW` fixes the size of every deposit.
 - On Windows, the program that starts the server must run as administrator.
 
 ## What you install
@@ -106,14 +109,15 @@ these scripts by itself.
 
 The installer checks the release's `SHA256SUMS` against the hash written into it, then every file against that list, and
 stops on a mismatch (exit 5). Want only public source? `sh direct/build.sh` (Linux, Go 1.27.3) builds both
-tools from Sentinel's commit. That service lacks our fixes; see "Windows by hand" and the upstream gaps in
+tools from Sentinel's commit and compares their hashes; `sudo BUILD=1 sh direct/install.sh` builds and installs them. That service lacks our fixes; see "Windows by hand" and the upstream gaps in
 [DIRECT-REFERENCE.md](DIRECT-REFERENCE.md).
 
 **Needs:** Ubuntu or Debian x64 with systemd (proven on Ubuntu 24.04), an Apple silicon Mac, or Windows x64 with an administrator
 PowerShell. The Linux installer adds missing packages with `apt`.
 
 > **Remote box? Read this first.** The service turns its kill switch on by default, which locks out SSH.
-> `install.sh` turns it off, and `connect.sh` keeps a route to your SSH client. See "Remote box" below.
+> `install.sh` turns it off, and `connect.sh` keeps a route to your SSH client, but only when you start it from
+> that SSH session. Started from cron, a service or an MCP server, it cannot know your address and you can be locked out. See "Remote box" below.
 
 ## Which commands pay, and which are safe to repeat
 
@@ -127,7 +131,7 @@ PowerShell. The Linux installer adds missing packages with `apt`.
 | `refund --yes` | close, withdraw | **Yes.** Each run does what is due now and prints when to run it again. |
 | `close-all --to <address> --yes` | close, withdraw, revoke, send | **Yes.** While a close is in its 2 h wait it stops (`close-wait`) and sends nothing. |
 | `selftest` | **yes, without asking:** one deposit per run | **Yes, but each run may open a new deposit.** |
-| `faults` | two 5000-lamport fees | **Yes.** It blocks every deposit. |
+| `faults` | two 5000-lamport fees | **Yes, but not during a session:** it restarts the service, which ends it. It blocks every deposit. |
 
 ## Read the answer
 
@@ -141,7 +145,8 @@ The last stdout line is always one JSON object. The raw commands go to stderr, e
 
 Read `ok` first, then do what `next` says. Anything that signs or sends only previews unless you pass `--yes` (the one exception is `selftest`). On failure,
 `code` names the case, `money` says whether money moved and `moneyNote` says it in one sentence. No script asks a
-question or needs a terminal. The schemas are in [`direct/schema/`](../direct/schema/); the full contract is in
+question. On Linux and macOS, though, `connect`, `disconnect` and the first start of the service use `sudo`: an agent
+without a terminal needs `sudo` to work without a password. The schemas are in [`direct/schema/`](../direct/schema/); the full contract is in
 [DIRECT-REFERENCE.md](DIRECT-REFERENCE.md#output-contract).
 
 ## Two keys, and who pays what
@@ -174,8 +179,8 @@ the paths you copy the file; no conversion is needed. `sudo KEYFILE=<path> sh di
 cp ~/.sentinel-dvpn/keys/owner.json /some/safe/place/owner.json && chmod 600 /some/safe/place/owner.json
 ```
 
-Lose the owner key and you lose what it holds. Lose the device key and the rent the device paid is lost.
-Any tDVPN left in your user balance can still be withdrawn with the owner key.
+Lose the owner key and you lose what it holds. Lose the device key and you lose its SOL and the rent it paid, but no tDVPN:
+the owner key can still close that device's deposits (`refund --yes`) and withdraw what comes back.
 
 ## Remote box (SSH): kill switch and lock-out
 

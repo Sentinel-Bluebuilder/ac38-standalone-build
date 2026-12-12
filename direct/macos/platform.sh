@@ -19,8 +19,8 @@
 #   - The instance home is the daemon's own darwin default, "/Library/Application Support/sentinel-dvpn/
 #     <instance>". It HAS A SPACE: every caller quotes "$SOCK", "$IHOME" and "$CFG".
 #   - Protocol programs come from the pinned bundle (the public macOS release's tools), never Homebrew.
-#   - The daemon itself sets DNS (networksetup) and the kill switch (pf anchor); nothing here touches pf
-#     except removing a stale attach line of ours, the way the macOS app does (never pfctl -F all / -d / -f pf.conf).
+#   - The daemon itself sets DNS (networksetup) and the kill switch (pf anchor); nothing here touches pf:
+#     the daemon's anchor is "dvpnd" for every instance, so it is the macOS app's kill switch too.
 
 # ─── names and paths ───
 SD_ROOT=/Library/SentinelDirect          # root:wheel 0755, every parent root-owned (trust chain)
@@ -303,16 +303,6 @@ plat_link_cli() {
   ln -sf "$SD_BIN/sentinel-dvpn" "$SD_LINKDIR/sentinel-dvpn" && ln -sf "$SD_BIN/sentinel-dvpnd" "$SD_LINKDIR/sentinel-dvpnd" || return 1
   if ! [ -x /usr/bin/jq ] && [ -x "$SD_TOOLS/jq" ]; then ln -sf "$SD_TOOLS/jq" "$SD_LINKDIR/jq" || return 1; fi
   return 0
-}
-
-# plat_pf_clean: drop only OUR stale pf attach line and empty our anchor, never anything else (the macOS app's
-# _lib.sh pf_drop_our_attach). A stale attach makes the next kill-switch connect fail closed. Root.
-plat_pf_clean() {
-  pfctl -a "sentinel-dvpn-$INSTANCE" -F all >/dev/null 2>&1 || echo "note: pf anchor sentinel-dvpn-$INSTANCE was empty or absent" >&2
-  pc_rules=$(pfctl -sr 2>/dev/null) || pc_rules=""
-  printf '%s\n' "$pc_rules" | grep -qE '^anchor "sentinel-dvpn-' || return 0
-  printf '%s\n' "$pc_rules" | grep -vE '^anchor "sentinel-dvpn-' | pfctl -R -f - >/dev/null 2>&1
-  ! pfctl -sr 2>/dev/null | grep -qE '^anchor "sentinel-dvpn-'
 }
 
 # ─── portability one-liners ───

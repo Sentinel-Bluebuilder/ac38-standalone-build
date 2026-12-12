@@ -69,7 +69,7 @@ rpc-429-start          code=rpc-busy             exit=1 money=unclear | PASS   (
 ```
 
 The exit numbers, the `money` classes and the `code` names are Path A's (`devnet-dvpn`, see
-[AGENT-COMMANDS.md](AGENT-COMMANDS.md)). When a Path B failure has a Path A twin it uses the same
+[AGENT-COMMANDS.md](https://github.com/Sentinel-Bluebuilder/agentic-privacy-solana-devnet/blob/main/docs/AGENT-COMMANDS.md)). When a Path B failure has a Path A twin it uses the same
 name; codes with no Path A twin are Path B only:
 
 | Path B `code` | Path A `code` | When |
@@ -339,7 +339,7 @@ Raw `sentinel-dvpn` exits with code 1 on every failure, usage errors included, a
 ### Program errors (client flow)
 
 Find the number as `Error Number: N` or `custom program error: 0x…` in the output. The source is the
-IDL `errors` list at 26de5240; 6033, 6035 and 6049 were produced live on devnet. The full version with a "where" column is in [BUILD-YOUR-OWN-CLIENT.md](BUILD-YOUR-OWN-CLIENT.md) §9.
+IDL `errors` list at 26de5240; 6033, 6035 and 6049 were produced live on devnet. The full version with a "where" column is in [BUILD-YOUR-OWN-CLIENT.md](https://github.com/Sentinel-Bluebuilder/agentic-privacy-solana-devnet/blob/main/docs/BUILD-YOUR-OWN-CLIENT.md) §9.
 
 | Message | Meaning | Money moved | Script `code` / exit | Fix |
 |---|---|---|---|---|
@@ -380,7 +380,7 @@ numbers in 6000–6050 belong to governance, node, provider and plan instruction
 
 ## Build your own client
 
-Worked examples in Go and TypeScript (read, open channel, close channel): [`build-your-own-client/`](build-your-own-client/).
+Worked examples in Go and TypeScript (read, open channel, close channel): [`build-your-own-client/`](https://github.com/Sentinel-Bluebuilder/agentic-privacy-solana-devnet/tree/main/docs/build-your-own-client).
 
 - Program id `J52dyXW3a6mkatvrQct3fo6dA9vqUtcsdBt5gGqrTBXs`, mint `Hen2LVP6KooGaXEvdSyCHWghsEY4gLLn7wix8z6zHFSa` (6 decimals), devnet.
 - IDL: [`sentinel-programs/idl/dvpn.json`](https://github.com/sentinel-official/sentinel-solana/blob/26de52407c5b722cfecad1772dcbeefd984ef6d0/sentinel-programs/idl/dvpn.json).
@@ -406,7 +406,7 @@ Worked examples in Go and TypeScript (read, open channel, close channel): [`buil
 ## Windows by hand with the upstream daemon (Windows 11 x64, 2026-11-20): the tunnel is not routed (gap W-1)
 
 This section is about building the unpatched upstream daemon yourself. The `direct/*.ps1` scripts use the patched
-daemon from the Windows bundle instead; what is proven with them is in [PROOF.md](PROOF.md).
+daemon from the Windows bundle instead; what is proven with them is in [PROOF.md](https://github.com/Sentinel-Bluebuilder/agentic-privacy-solana-devnet/blob/main/docs/PROOF.md).
 
 **Status: not proven.** Every step below works on Windows, from build to close start. But traffic does
 not go through the tunnel: during the session, the exit IP was the machine's own IP.

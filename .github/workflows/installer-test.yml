@@ -27,7 +27,8 @@ jobs:
           mkdir -p "$HOME/t"; cd "$HOME/t"
           set +e; curl -fsSL "$REL/get.sh" | sh > ../install.out; rc=${PIPESTATUS[1]}; set -e
           tail -1 ../install.out; echo "exit $rc"
-          [ "$rc" = 0 ] && tail -1 ../install.out | jq -e '.ok == true and .step == "install"'
+          [ "$rc" = 0 ] && tail -1 ../install.out | jq -e '.ok == true and .step == "install" and (.next | startswith("cd "))'
+          sh -c "$(tail -1 ../install.out | jq -r .next)" | tail -1 | jq -e '.step == "fund-request"'   # next works from any folder
       - name: the next commands (read-only)
         shell: bash
         run: |
@@ -60,6 +61,8 @@ jobs:
           $l = Get-Content "$env:USERPROFILE\install.out" | Where-Object { $_ -like '{*' } | Select-Object -Last 1
           $j = $l | ConvertFrom-Json
           if (-not $j.ok -or $j.step -ne 'install') { Write-Output "install failed: $l"; exit 1 }
+          $n = (powershell -NoProfile -ExecutionPolicy Bypass -Command $j.next | Select-Object -Last 1) | ConvertFrom-Json
+          if ($n.step -ne 'fund-request') { Write-Output "next failed: $($j.next)"; exit 1 }   # next works from any folder
           Set-Location "$env:USERPROFILE\t\agentic-privacy"
           node --check mcp\server.js; if ($LASTEXITCODE -ne 0) { Write-Output 'mcp server missing or broken'; exit 1 }; Write-Output 'mcp server shipped'
           $ErrorActionPreference = 'Continue'
