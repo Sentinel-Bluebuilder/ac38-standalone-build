@@ -289,6 +289,7 @@ sentinel-dvpn user search --owner <owner>                            # .value.ba
 sentinel-dvpn user withdraw-user-balance                             # user balance -> your token account
 ```
 
+- **What a short session can cost.** The device signs for traffic in blocks of 100 MB, in advance, and a node may collect everything signed. On the 6 channels with traffic in our Linux tests (2026-12-12), one node collected the whole block (5.2 tDVPN at 52 tDVPN/GB, for a 5 MB session), one collected the measured use, and four collected nothing. `spent` in disconnect's answer is the measured use, not the final charge. The final charge is known when the 2 h wait ends: a node can still collect after `refund.sh --yes` starts the close.
 - The 2 h wait lets the node redeem the vouchers you signed. `refund.sh` (preview) lists what is due now; `refund.sh --yes` does it and prints the exact time to run it again.
 - Do **not** pass `--grant` when the owner signs. We did, and got `ConstraintSeeds (2006)`; the grant is only for the device key.
 - When a channel closes, its rent goes back to its `rent_recipient`, which is the device key that paid it

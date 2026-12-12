@@ -111,7 +111,8 @@ Invoke-Direct {
   if (-not $nodeIp) { Fail $E_OTHER node-offline "cannot resolve node host $hostName" ((Unset NODE) + '; ' + (D connect)) none }
 
   $chs = @(Read-Json (Invoke-Try none sentinel-dvpn @('channel', 'search', '--owner', $owner, '--node', $node)) 'channel search' | Where-Object { $_ })
-  $channel = [string](@($chs | Where-Object { $_.value.status -eq 0 }) | Select-Object -First 1).address
+  $channel = Select-OpenChannel $chs $device
+  $other = if ($channel) { '' } else { [string](@($chs | Where-Object { $_.value.status -eq 0 }) | Select-Object -First 1).address }
   if (-not $channel -and [long]$LEFT -lt $escrow) { Fail $E_OPERATOR spending-limit "grant allowance $LEFT < escrow $escrow" (Get-RaiseCapCmd) none }
 
   $what = ''
@@ -125,6 +126,7 @@ Invoke-Direct {
     $script:FEE_NOTE = "reusing channel $channel sends no new transaction; the node redeems your signed vouchers itself"
   } else {
     $what += "deposit $escrow base units ($(Format-Tdvpn $escrow) tDVPN = $units GB) into a new channel to node $node ($(Format-Tdvpn $price) tDVPN/GB, $PROTOCOL; device pays ~0.0022 SOL rent, back on close)"
+    if ($other) { $what += "; the open deposit in channel $other belongs to another device key and cannot be used here: $(D refund '--yes') gets it back" }
     Add-Payee deposit $node $escrow 0 unspent-part owner
     Add-Payee rent "new channel account (program $PROGRAM_ID)" 0 $RENT_CHANNEL yes device
     $users = @(Read-Json (Invoke-Try none sentinel-dvpn @('user', 'search', '--owner', $owner)) 'user search' | Where-Object { $_ })
@@ -183,7 +185,7 @@ Invoke-Direct {
       # node-unreachable (as connect.sh 69137c0): the node's session API did not answer, yet the deposit may be open
       if (-not (Test-RpcBusy $r1.err) -and $r1.err -match '/v1/sessions' -and $r1.err -match 'deadline exceeded|Timeout exceeded|timed out|connection refused|no route to host') {
         $chs3 = @(Read-Json (Invoke-Try unclear sentinel-dvpn @('channel', 'search', '--owner', $owner, '--node', $node)) 'channel search' unclear | Where-Object { $_ })
-        $left = [string](@($chs3 | Where-Object { $_.value.status -eq 0 }) | Select-Object -First 1).address
+        $left = Select-OpenChannel $chs3 $device
         if ($left) {
           Fail $E_OTHER node-unreachable "node $node did not answer its session API ($(Get-Squash $r1.err 300)); the deposit is open in channel $left" (D refund) open `
             "A deposit is open in channel ${left}: refund --yes starts its close, and the unused part comes back after the 2 h close wait. Pick another node with NODE=."
@@ -193,7 +195,7 @@ Invoke-Direct {
       Write-Note 'RPC busy (429) on client start: checking for a channel, then retrying once in 30 s'
       Start-Sleep -Seconds 30
       $chs2 = @(Read-Json (Invoke-Try unclear sentinel-dvpn @('channel', 'search', '--owner', $owner, '--node', $node)) 'channel search' unclear | Where-Object { $_ })
-      $opened = [string](@($chs2 | Where-Object { $_.value.status -eq 0 }) | Select-Object -First 1).address
+      $opened = Select-OpenChannel $chs2 $device
       if ($opened) {
         Write-Note "the first try opened channel $opened; reusing it"
         $out = Invoke-Dclient refund @('start', '--instance', $INSTANCE, '--node', $node, '--channel', $opened)

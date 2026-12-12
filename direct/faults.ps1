@@ -83,6 +83,18 @@ function Test-NotSelf([string]$a) {
   if ($a -and $a -cne $OWNER -and $a -cne $DEVICE) { return $true }
   [Console]::Error.WriteLine("holder lookup: skipped $a (this run's own key)"); return $false
 }
+# an old transaction's balance proves nothing about now (a swept wallet has none): read the candidate's accounts
+$script:HELD = @{}
+function Test-HoldsNow([string]$a) {
+  if ($script:HELD.ContainsKey($a)) { return $script:HELD[$a] }
+  $r = Rpc "{`"jsonrpc`":`"2.0`",`"id`":1,`"method`":`"getTokenAccountsByOwner`",`"params`":[`"$a`",{`"mint`":`"$MINT`"},{`"encoding`":`"jsonParsed`"}]}"
+  if (-not ($r -and $r.result)) { Show-RpcMiss 'getTokenAccountsByOwner' $r; return $false }   # not read: not remembered, the next round asks again
+  $sum = [decimal]0
+  foreach ($x in @($r.result.value | Where-Object { $_ })) { $sum += [decimal]$x.account.data.parsed.info.tokenAmount.amount }
+  $script:HELD[$a] = ($sum -gt 0)
+  if ($sum -le 0) { [Console]::Error.WriteLine("holder lookup: skipped $a (holds no tDVPN now)") }
+  return $script:HELD[$a]
+}
 function Find-HolderLargest {
   $la = Rpc "{`"jsonrpc`":`"2.0`",`"id`":1,`"method`":`"getTokenLargestAccounts`",`"params`":[`"$MINT`"]}"
   if (-not ($la -and $la.result -and @($la.result.value).Count)) { Show-RpcMiss 'getTokenLargestAccounts' $la; return '' }
@@ -101,7 +113,7 @@ function Find-HolderRecent {
     foreach ($b in @($tx.result.meta.postTokenBalances)) {
       if ($b.mint -ne $MINT -or -not $b.owner) { continue }
       if ([decimal]$b.uiTokenAmount.amount -le 0) { continue }
-      if ((Test-OnCurve ([string]$b.owner)) -and (Test-NotSelf ([string]$b.owner))) { return [string]$b.owner }
+      if ((Test-OnCurve ([string]$b.owner)) -and (Test-NotSelf ([string]$b.owner)) -and (Test-HoldsNow ([string]$b.owner))) { return [string]$b.owner }
     }
     Start-Sleep -Milliseconds 400
   }
@@ -537,6 +549,11 @@ Add-Result oncurve $(if ((Test-OnCurve $W30S) -and $pdaOk) { '' } else { ' a fre
 # the auto-pick either opens a new channel (deposit + channel rent) or spends from an open one to that node
 # (no deposit, no rent): both are right; which one depends on what the wallet already holds
 Pv payees-connect { param($j) if ($j.what -match 'spend from open channel') { @($j.payees).Count -eq 0 -and $j.rentLamports -eq 0 } else { @($j.payees | Where-Object { $_.role -eq 'deposit' -and $_.payer -eq 'owner' -and $_.baseUnits -gt 0 -and $_.comesBack -eq 'unspent-part' }).Count -and @($j.payees | Where-Object { $_.role -eq 'rent' -and $_.payer -eq 'device' -and $_.lamports -eq 2169160 }).Count -and $j.feeLamports -ge 5000 } } $none connect
+# an open channel of another device key is not usable here: a new deposit, and the preview names the other one
+$FX_OTHER = '{"address":"FaultsOtherChan","value":{"status":0,"escrow":5000000,"redeemed":0,"voucher_signer":"FaultsOldDevice"}}'
+$FX_MINE = '{"address":"FaultsMyChan","value":{"status":0,"escrow":5000000,"redeemed":0,"voucher_signer":"' + $DEVICE + '"}}'
+Pv channel-other-device { param($j) $j.what -notmatch 'spend from open channel' -and $j.what.Contains('FaultsOtherChan belongs to another device key') -and @($j.payees | Where-Object { $_.role -eq 'deposit' -and $_.baseUnits -gt 0 }).Count -eq 1 } @{ FX_MATCH = 'channel search'; FX_OUT = "[$FX_OTHER]" } connect
+Pv channel-own-picked { param($j) $j.what.Contains('spend from open channel FaultsMyChan') -and @($j.payees | Where-Object { $_.role -eq 'deposit' }).Count -eq 0 } @{ FX_MATCH = 'channel search'; FX_OUT = "[$FX_OTHER,$FX_MINE]" } connect
 Pv grant-cap-default { param($j) $e = (@($j.payees | Where-Object { $_.role -eq 'deposit' }) | Select-Object -First 1).baseUnits; $(if ($null -eq $e) { $j.what -match 'open grant cap [0-9]+ \+ delegate [0-9]+ base units' } else { $j.what.Contains("open grant cap $($e * 10) + delegate $($e * 10) base units") }) -and @($j.payees | Where-Object { $_.lamports -eq 1671320 }).Count } @{ FX_MATCH = 'grant search'; FX_OUT = '[]' } connect
 if (Test-Need payees-fund-dev funded) { Pv payees-fund-dev { param($j) @($j.payees).Count -eq 1 -and $j.payees[0].role -eq 'transfer' -and $j.payees[0].payer -eq 'owner' -and $j.payees[0].lamports -eq 1000000 -and $j.feeLamports -eq 5000 -and $j.rentLamports -eq 0 } $none fund-device @('--sol', '0.001') }
 $CH_OPEN = '2' + ('1' * 42); $CH_DUE = '3' + ('1' * 42)
@@ -570,7 +587,7 @@ if (Test-Need status-ip-page daemon) { Sj status-ip-page { param($j) $j.connecte
 if (Test-Need tunnel-failed funded) { [void](Fx tunnel-failed tunnel-failed @{ FX_START_OUT = '{"session":{"id":"fx-s","channel":"FaultsShimChannel"}}' } connect @('--yes')) }
 # node-unreachable (connect.sh 69137c0): the node's session API times out after the deposit opened
 $EUNREACH = 'error: opening session: Post "https://192.0.2.7:8447/v1/sessions": performing request: context deadline exceeded (Client.Timeout exceeded while awaiting headers)'
-$openCh = '[{"address":"FaultsOpenChan1","value":{"status":0,"node":"FaultsNode1"}}]'
+$openCh = '[{"address":"FaultsOpenChan1","value":{"status":0,"node":"FaultsNode1","voucher_signer":"' + $DEVICE + '"}}]'
 if (Test-Need node-unreachable funded) {
   Remove-Item -LiteralPath "$FX\seq-1" -ErrorAction Ignore
   $r = Invoke-Fx @{ FX_START_ERR = $EUNREACH; FX_SEQ_MATCH = 'channel search'; FX_SEQ_OUT1 = '[]'; FX_SEQ_OUT2 = $openCh; FX_SEQ_FILE = "$FX\seq-1" } connect @('--yes')
@@ -677,6 +694,8 @@ ClM cl-go-unauthorized device-permission unclear none 'opening channel: Unauthor
 ClM cl-go-node-stale node-stale unclear none 'opening channel: NodeNotLive (6016): the node has no recent heartbeat'
 ClM cl-go-401 unknown unclear unclear 'rpc answered Unauthorized (401): no key'
 ClM cl-port-in-parens unknown unclear unclear 'node answered on port (6000): bad request'
+ClM cl-voucher-signer deposit-unusable refund refund 'calling daemon: rpc error: code = FailedPrecondition desc = failed precondition: the operator key is not the voucher signer of this channel'
+ClM cl-voucher-unclear deposit-unusable unclear unclear 'calling daemon: rpc error: code = FailedPrecondition desc = failed precondition: the operator key is not the voucher signer of this channel'
 ClM cl-keeps-open node-stale open open 'Error Code: NodeNotLive. Error Number: 6016'
 ClM cl-keeps-refund session-active refund refund 'calling daemon: a session is already active'
 ClM cl-node-text-unclear node-gone unclear unclear 'opening session: node not found'

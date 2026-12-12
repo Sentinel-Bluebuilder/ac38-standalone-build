@@ -252,6 +252,12 @@ function Read-Json([string]$t, [string]$what, [string]$money = 'none') {
   catch { Fail $E_OTHER unknown "$what answered something that is not JSON: $(Get-Squash $t 200) ($($_.Exception.Message))" $CMD $money }
 }
 
+# Select-OpenChannel <channels> <device>: the address of the first open channel this device can spend from, or ''.
+# Only its voucher signer can: an open channel of another device key (a reinstall, another machine) is refused by the daemon.
+function Select-OpenChannel($chs, [string]$device) {
+  return [string](@($chs | Where-Object { $_.value.status -eq 0 -and [string]$_.value.voucher_signer -ceq $device }) | Select-Object -First 1).address
+}
+
 # --- classify: upstream error -> code / exit / money / next (the table in docs/DIRECT-REFERENCE.md) ---
 # A program error or a failed simulation is all-or-nothing: no tDVPN moved, so money = none.
 # A daemon / network / unknown error after the command may have reached the chain keeps $m.
@@ -290,6 +296,7 @@ function Invoke-Classify([string]$t, [string]$m = 'none') {
   }
   if ($pc -in '2006', '2012' -or $t -cmatch 'ConstraintSeeds|ConstraintAddress') {
     Fail $E_OTHER wrong-account $t "Select-String -Path docs\DIRECT-REFERENCE.md -Pattern 'wrong-account' -Context 0,1" $z }
+  if ($t -cmatch 'not the voucher signer') { Fail $E_OTHER deposit-unusable $t $check $m }   # the channel belongs to another device key
   if ($t -cmatch '\\\\\.\\pipe\\|ProtectedPrefix\\Administrators\\sentinel-dvpn|All pipe instances are busy|code = Unavailable|calling daemon|daemon unavailable') {
     if ($m -eq 'none') { Fail $E_OTHER daemon-unavailable $t (Then "sc.exe start '$SERVICE'" $CMD) none }
     Fail $E_OTHER daemon-unavailable $t $check $m
