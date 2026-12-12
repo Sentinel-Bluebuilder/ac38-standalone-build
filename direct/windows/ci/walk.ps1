@@ -143,6 +143,33 @@ if (Test-Path -LiteralPath $tap) { [void]$st.AppendLine('## tapctl list'); [void
 [void]$st.AppendLine('## group sentinel-dvpn'); [void]$st.AppendLine((net.exe localgroup sentinel-dvpn 2>&1 | Out-String))
 [System.IO.File]::WriteAllText((Join-Path $EV 'install-state.txt'), $st.ToString(), $utf8)
 
+# --- the daemon's RPC: it reads [rpc] url / ws_url from config.toml, not the environment (as macos/ci/walk.sh) ---
+# Set-TomlRpc <text> <https url>: the text with both [rpc] values replaced, or $null unless each was there exactly once
+function Set-TomlRpc([string]$toml, [string]$https) {
+  if ($https -notmatch '^https?://[^''\s]+$') { return $null }
+  $wss = $https -replace '^https:', 'wss:' -replace '^http:', 'ws:'
+  $inRpc = $false; $hits = @{ url = 0; ws_url = 0 }
+  $outRows = foreach ($line in ($toml -split "`n")) {
+    $bare = $line.TrimEnd("`r"); $cr = $line.Substring($bare.Length)
+    if ($bare -match '^\s*\[') { $inRpc = ($bare.Trim() -eq '[rpc]') }
+    if ($inRpc -and $bare -match '^(url|ws_url)\s*=') {
+      $key = $Matches[1]; $hits[$key]++
+      "$key = '$(if ($key -eq 'url') { $https } else { $wss })'$cr"
+    } else { $line }
+  }
+  if ($hits.url -ne 1 -or $hits.ws_url -ne 1) { return $null }
+  return ($outRows -join "`n")
+}
+$script:RPC_SET = $false
+if ($script:RC -eq 0 -and $env:RPC_URL) {
+  $cfgPath = 'C:\ProgramData\sentinel-dvpn\c1\config.toml'
+  try {
+    $newToml = Set-TomlRpc ([System.IO.File]::ReadAllText($cfgPath)) $env:RPC_URL
+    if ($newToml) { [System.IO.File]::WriteAllText($cfgPath, $newToml, $utf8); $script:RPC_SET = $true }
+  } catch { Add-Ev 'walk-errors.txt' "daemon config rpc: $($_.Exception.GetType().Name)" }
+  Add-Ev 'rpc.txt' $(if ($script:RPC_SET) { 'rpc: the daemon config uses the RPC_URL secret (value not recorded)' } else { 'rpc: could not set [rpc] url/ws_url in the daemon config; the daemon stays on the public RPC' })
+} else { Add-Ev 'rpc.txt' 'rpc: public devnet RPC (no RPC_URL secret, or install failed)' }
+
 if ($script:RC -eq 0) {
   # --- 2. money ---
   Invoke-WalkStep fund-request $false fund-request
@@ -151,7 +178,19 @@ if ($script:RC -eq 0) {
   # --- 3. the proof run: the first protocol in full, then connect + disconnect for the rest ---
   $first = $true
   foreach ($p in $PROTOCOLS) {
+    # rpc-busy with money none (public devnet RPC 429s runner IPs): the same connect again after 30, 60, 120 s
     Invoke-WalkStep "connect-$p" $true connect @('--yes') @{ PROTOCOL = $p; ESCROW = $ESCROW }
+    foreach ($w in 30, 60, 120) {
+      if ($script:RC -eq 0 -or (Get-Field $script:LAST 'code') -ne 'rpc-busy' -or (Get-Field $script:LAST 'money') -ne 'none') { break }
+      Add-Ev 'walk-errors.txt' "connect-$p rpc-busy (money none): again in $w s"; Start-Sleep -Seconds $w
+      Invoke-WalkStep "connect-$p-again" $true connect @('--yes') @{ PROTOCOL = $p; ESCROW = $ESCROW }
+    }
+    # proof that the daemon starts with that config: the service state after its first start
+    if ($first -and $script:RPC_SET) {
+      $dsvc = Get-Service -Name 'sentinel-dvpnd$c1' -ErrorAction SilentlyContinue
+      $kept = [System.IO.File]::ReadAllText($cfgPath).Contains($env:RPC_URL)
+      Add-Ev 'rpc.txt' "rpc: after the first connect the service is $(if ($dsvc) { $dsvc.Status } else { 'missing' }); config still holds the private RPC: $kept; connect code: '$(Get-Field $script:LAST 'code')'"
+    }
     if ($script:RC -eq 0 -and $script:LAST) {
       $ip = [ordered]@{ protocol = $p }
       foreach ($k in 'beforeIp', 'exitIp', 'nodeIp', 'node', 'session', 'channel', 'proxy') { $ip[$k] = Get-Field $script:LAST $k }
@@ -189,10 +228,14 @@ if ($script:RC -eq 0) {
 
   # --- 5. close-all: the first run starts the closes and stops with close-wait; wait out the grace ---
   Invoke-WalkStep close-all-1 $true close-all @('--to', $env:TO, '--yes')
-  $t0 = Get-Date; $i = 2
-  while ($script:RC -ne 0 -and (Get-Field $script:LAST 'code') -eq 'close-wait') {
-    if (((Get-Date) - $t0).TotalSeconds -ge $CLOSE_WAIT_MAX) { Add-Ev 'walk-errors.txt' "close grace not over after $CLOSE_WAIT_MAX s"; break }
-    Start-Sleep -Seconds 600
+  $t0 = Get-Date; $i = 2; $busy = 0
+  # close-wait: wait out the grace (600 s steps); rpc-busy: again after 30, 60, 120 s, then every 120 s (both bounded)
+  while ($script:RC -ne 0 -and (Get-Field $script:LAST 'code') -in 'close-wait', 'rpc-busy') {
+    if (((Get-Date) - $t0).TotalSeconds -ge $CLOSE_WAIT_MAX) { Add-Ev 'walk-errors.txt' "close-all not done after $CLOSE_WAIT_MAX s"; break }
+    if ((Get-Field $script:LAST 'code') -eq 'rpc-busy') {
+      $w = @(30, 60, 120)[[Math]::Min($busy, 2)]; $busy++
+      Add-Ev 'walk-errors.txt' "close-all rpc-busy (try $busy): again in $w s"; Start-Sleep -Seconds $w
+    } else { Start-Sleep -Seconds 600 }
     Invoke-WalkStep "close-all-$i" $true close-all @('--to', $env:TO, '--yes'); $i++
   }
   # close-all finished: the rescue step has nothing to do (it reads this marker)

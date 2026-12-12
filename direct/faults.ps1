@@ -148,6 +148,11 @@ if ($all -like '*client start*') {
   if ($env:FX_START_OUT) { [Console]::Out.WriteLine($env:FX_START_OUT); exit 0 }
   [Console]::Error.WriteLine($(if ($env:FX_START_ERR) { $env:FX_START_ERR -replace '\\n', "`n" } else { 'error: faults shim: client start blocked' })); exit 1
 }
+if ($env:FX_SEQ_MATCH -and $all -like "*$($env:FX_SEQ_MATCH)*") {
+  $n = 0; if (Test-Path -LiteralPath $env:FX_SEQ_FILE) { $n = [int][System.IO.File]::ReadAllText($env:FX_SEQ_FILE) }
+  [System.IO.File]::WriteAllText($env:FX_SEQ_FILE, "$($n + 1)")
+  [Console]::Out.WriteLine($(if ($n -eq 0) { $env:FX_SEQ_OUT1 } else { $env:FX_SEQ_OUT2 })); exit 0
+}
 if ($env:FX_MATCH -and $all -like "*$($env:FX_MATCH)*") {
   if ($env:FX_OUT) { [Console]::Out.WriteLine($env:FX_OUT); exit 0 }
   [Console]::Error.WriteLine(($env:FX_ERR -replace '\\n', "`n")); exit 1
@@ -490,6 +495,22 @@ if (Test-Need status-connected daemon) { Sj status-connected { param($j) $j.conn
 if (Test-Need status-ip-page daemon) { Sj status-ip-page { param($j) $j.connected -and $null -eq $j.exitIp } @{ FX_MATCH = 'client sessions'; FX_IPIFY = '<html>"rate limited"</html>'; FX_OUT = '{"sessions":[{"id":"fx-1","status":"active","node":"N1","service":"v2ray","channel":"C1"}]}' } status }
 [void](Fx usage-status-flag usage $none status @('--yes'))
 if (Test-Need tunnel-failed funded) { [void](Fx tunnel-failed tunnel-failed @{ FX_START_OUT = '{"session":{"id":"fx-s","channel":"FaultsShimChannel"}}' } connect @('--yes')) }
+# node-unreachable (connect.sh 69137c0): the node's session API times out after the deposit opened
+$EUNREACH = 'error: opening session: Post "https://192.0.2.7:8447/v1/sessions": performing request: context deadline exceeded (Client.Timeout exceeded while awaiting headers)'
+$openCh = '[{"address":"FaultsOpenChan1","value":{"status":0,"node":"FaultsNode1"}}]'
+if (Test-Need node-unreachable funded) {
+  Remove-Item -LiteralPath "$FX\seq-1" -ErrorAction Ignore
+  $r = Invoke-Fx @{ FX_START_ERR = $EUNREACH; FX_SEQ_MATCH = 'channel search'; FX_SEQ_OUT1 = '[]'; FX_SEQ_OUT2 = $openCh; FX_SEQ_FILE = "$FX\seq-1" } connect @('--yes')
+  Test-Case node-unreachable node-unreachable $r.rc $r.last
+  $nu = @(); if ((Read-Field $r.last money) -ne 'open') { $nu += 'money not open' }; if ((Read-Field $r.last next) -notmatch 'refund\.ps1') { $nu += 'next is not refund.ps1' }; if ((Read-Field $r.last error) -notmatch 'FaultsOpenChan1') { $nu += 'error does not name the channel' }
+  Add-Result node-unreachable-line $(if ($nu.Count) { ' ' + ($nu -join '; ') } else { '' }) "money=$(Read-Field $r.last money) next=$(Read-Field $r.last next)"
+}
+if (Test-Need node-silent-no-channel funded) {
+  Remove-Item -LiteralPath "$FX\seq-2" -ErrorAction Ignore
+  $r = Invoke-Fx @{ FX_START_ERR = $EUNREACH; FX_SEQ_MATCH = 'channel search'; FX_SEQ_OUT1 = '[]'; FX_SEQ_OUT2 = '[]'; FX_SEQ_FILE = "$FX\seq-2" } connect @('--yes')
+  $c = Read-Field $r.last code
+  Add-Result node-silent-no-channel $(if ($c -eq 'node-unreachable') { ' gave node-unreachable with no open channel' } elseif ((Read-Field $r.last money) -eq 'none' -and $c -ne 'rpc-unavailable') { " money none on a failed start (code $c)" } else { '' }) "code=$c money=$(Read-Field $r.last money)"
+}
 [void](OkCase tunnel-cleanup 0 '' $none disconnect)
 [void](OkCase ipify-page 0 '' @{ FX_IPIFY = '<html><b>"rate limited"</b></html>' } disconnect)
 [void](Fx usage-disconnect-flag usage $none disconnect @('--bogus'))

@@ -4,6 +4,7 @@
 #   python3 -I direct/soltx.py <keyfile> <signer address> <blockhash> <work dir> <signer pem> \
 #       token <source token account> <mint> <destination token account> <amount> <decimals> <token program> <rent to>
 #   python3 -I direct/soltx.py pubkey <keyfile>          # prints the key file's address (install.sh KEYFILE=)
+#   python3 -I direct/soltx.py sig <sig.bin>             # prints the transaction's signature (base58 of the 64 bytes)
 #   python3 -I direct/soltx.py check <msg.bin> <signer> sol|token <args as above>   # W30: decode the message from
 #       its bytes and compare signer, programs, accounts and amounts with the intended send; exit 1 on any difference
 #
@@ -175,6 +176,11 @@ def check(msg_file, signer_addr, kind, rest):
 def main():
     if sys.argv[1:2] == ['check']:     # python3 -I direct/soltx.py check <msg.bin> <signer> sol|token <args...>
         check(sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5:])
+        return
+    if sys.argv[1:2] == ['sig']:       # python3 -I direct/soltx.py sig <sig.bin>: the signature, known before sending
+        b = open(sys.argv[2], 'rb').read()
+        assert len(b) == 64, 'not a 64-byte ed25519 signature'
+        print(b58e(b))
         return
     if sys.argv[1:2] == ['oncurve']:   # python3 -I direct/soltx.py oncurve <address>: exit 0 if a wallet key
         sys.exit(0 if on_curve(sys.argv[2]) else 1)

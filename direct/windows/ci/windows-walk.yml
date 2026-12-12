@@ -30,6 +30,15 @@ on:
       leftover:
         description: 'channel addresses an earlier, stopped run left open (space-separated); RESULT.md says whether close-all closed each'
         default: ''
+      node:
+        description: 'NODE= for every cell (a single-cell run, e.g. protocols=openvpn on a known node); empty = connect picks'
+        default: ''
+      max_price:
+        description: 'MAX_PRICE= in tDVPN per GB; empty = p75 of the live nodes'
+        default: ''
+      escrow:
+        description: 'ESCROW= base units per session; empty = 5000000 (5 tDVPN)'
+        default: ''
 
 permissions:
   contents: read
@@ -48,7 +57,11 @@ jobs:
         shell: powershell   # Windows PowerShell 5.1
     env:
       EV: ${{ github.workspace }}\evidence
+      RPC_URL: ${{ secrets.WALK_RPC_URL }}   # optional (owner approval); empty = the public devnet RPC. Steers the CLI and these scripts, not the daemon
     steps:
+      - name: mask the RPC key (GitHub masks only the whole secret, not the key inside it)
+        run: |
+          foreach ($m in [regex]::Matches("$env:RPC_URL", '[?&][^=&#]+=([^&#]+)')) { Write-Host "::add-mask::$($m.Groups[1].Value)" }
       - name: paths (the runner context is not allowed in a job-level env)
         run: |
           [System.IO.File]::AppendAllText($env:GITHUB_ENV, "KEYFILE=$(Join-Path $env:RUNNER_TEMP 'walk-key\owner.json')`n", (New-Object System.Text.UTF8Encoding($false)))
@@ -84,16 +97,13 @@ jobs:
           PROTOCOLS: ${{ inputs.protocols }}
           FAULTS: ${{ inputs.faults }}
           LEFTOVER: ${{ inputs.leftover }}
+          NODE: ${{ inputs.node }}
+          MAX_PRICE: ${{ inputs.max_price }}
+          ESCROW: ${{ inputs.escrow }}
         run: |
           if (-not $env:BUNDLE_URL) { $env:BUNDLE_DIR = Join-Path $env:RUNNER_TEMP 'bundle'; Remove-Item Env:\BUNDLE_URL -ErrorAction Ignore }
           & "$PSHOME\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File direct\windows\ci\walk.ps1
           exit $LASTEXITCODE
-      - name: summary
-        if: always()
-        run: |
-          $r = Join-Path $env:EV 'RESULT.md'
-          $t = if (Test-Path $r) { [System.IO.File]::ReadAllText($r) } else { "no RESULT.md`n" }
-          [System.IO.File]::AppendAllText($env:GITHUB_STEP_SUMMARY, $t, (New-Object System.Text.UTF8Encoding($false)))
       - name: stop any session and the service (always)
         if: always()
         run: |
@@ -118,7 +128,7 @@ jobs:
             if ($rc -eq 0) { break }
             if ($try -le 3) { Write-Host "waiting $($waits[$try - 1]) s"; Start-Sleep -Seconds $waits[$try - 1] }
           }
-          [System.IO.File]::AppendAllText($env:GITHUB_STEP_SUMMARY, "`nrescue-device (exit ${rc} after try $([Math]::Min($try, 4))): $last`n", $u8)
+          [System.IO.File]::WriteAllText((Join-Path $env:EV 'rescue-summary.txt'), "`nrescue-device (exit ${rc} after try $([Math]::Min($try, 4))): $last`n", $u8)
           if ($rc -ne 0) { Write-Host "::error::rescue-device failed 4 times (exit ${rc}): the device SOL is still on the device key, which ends with this runner. Last line: $last" }
       - name: delete the key (always)
         if: always()
@@ -132,8 +142,25 @@ jobs:
             } else { Write-Host "no key at $k" }
           }
           if (Test-Path -LiteralPath $env:KEYFILE) { Write-Host 'KEY FILE STILL PRESENT'; exit 1 }
-      - uses: actions/upload-artifact@v4
+      - name: redact the RPC URL and its key from the evidence (artifacts and summaries are public)
+        id: redact
         if: always()
+        env:
+          RPC_SECRET: ${{ secrets.WALK_RPC_URL }}
+        run: |
+          & "$PSHOME\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File direct\windows\ci\redact.ps1
+          exit $LASTEXITCODE
+      - name: summary (only redacted evidence)
+        if: always() && steps.redact.outcome == 'success'
+        run: |
+          $u8 = New-Object System.Text.UTF8Encoding($false)
+          foreach ($name in 'RESULT.md', 'rescue-summary.txt') {
+            $r = Join-Path $env:EV $name
+            $t = if (Test-Path -LiteralPath $r) { [System.IO.File]::ReadAllText($r) } else { "no $name`n" }
+            [System.IO.File]::AppendAllText($env:GITHUB_STEP_SUMMARY, $t, $u8)
+          }
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.redact.outcome == 'success'
         with:
           name: standalone-windows-evidence
           path: ${{ github.workspace }}\evidence

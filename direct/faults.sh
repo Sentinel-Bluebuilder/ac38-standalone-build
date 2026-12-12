@@ -166,10 +166,12 @@ cat > "$FX/bin/curl" <<'EOF'
 #!/bin/sh
 for a in "$@"; do
   case $a in
-    *sendTransaction*) [ -n "${FX_CURL_SEND:-}" ] && { printf '%s\n' "$FX_CURL_SEND"; exit 0; }
+    *sendTransaction*) [ -z "${FX_CURL_SEND_LOST:-}" ] || { : > "${FX_CURL_SEND_LOST}"; exit 28; }   # curl's timeout, no body
+                       [ -n "${FX_CURL_SEND:-}" ] && { printf '%s\n' "$FX_CURL_SEND"; exit 0; }
                        echo '{"error":{"message":"faults shim: send blocked"}}'; exit 0 ;;
+    *getTokenAccountsByOwner*) [ -n "${FX_CURL_TACCTS:-}" ] && { printf '%s\n' "$FX_CURL_TACCTS"; exit 0; } ;;
     *getSignatureStatuses*) [ -n "${FX_CURL_STATUS:-}" ] && { printf '%s\n' "$FX_CURL_STATUS"; exit 0; } ;;
-    *api.ipify.org*|*ifconfig.me*) [ -n "${FX_IPIFY:-}" ] && { printf '%s\n' "$FX_IPIFY"; exit 0; } ;;   # both IP echoes   # an error page, not an IP
+    *api.ipify.org*|*ifconfig.me*) [ -n "${FX_IPIFY:-}" ] && { printf '%s\n' "$FX_IPIFY"; exit 0; } ;;   # both IP echoes: an error page, not an IP
   esac
 done
 exec /usr/bin/curl "$@"
@@ -445,6 +447,21 @@ w30 w30-token-amount token "$NO_TA" "$MNT" "$HOLDER" 5000 6 "$T22" "$HOLDER" -- 
 w30 w30-token-rent   token "$NO_TA" "$MNT" "$HOLDER" 5000 6 "$T22" "$HOLDER" -- "$NO_TA" "$MNT" "$HOLDER" 5000 6 "$T22" "$NO_TA"
 fx_shred "$FX/w30.json"
 fx  send-unconfirmed     unknown     FX_CURL_SEND='{"result":"FaultsShimSignature1111111111111111111111111"}' FX_CURL_STATUS='{"result":{"value":[null]}}' sh direct/fund-device.sh --sol 0.001 --yes
+# a lost answer to sendTransaction is not a refusal: the transaction may have landed, so never "money none, rerun"
+sent() { # sent <case> <want money> <error must contain> <env...>: a fund-device send that ends unknown
+  name=$1; wm=$2; we=$3; shift 3
+  out=$(env PATH="$FX/bin:$PATH" "$@" sh direct/fund-device.sh --sol 0.001 --yes 2>"$FX/$name.err" </dev/null); rc=$?
+  j=$(printf '%s\n' "$out" | tail -1)
+  check "$name" unknown "$rc" "$j"
+  if printf '%s' "$j" | jq -e --arg m "$wm" --arg e "$we" '.money == $m and (.error | contains($e)) and (.next | contains("fund-device") | not)' >/dev/null 2>&1
+  then PASS=$((PASS + 1)); v=PASS; else FAILN=$((FAILN + 1)); v="FAIL: $j"; fi
+  printf '%-22s money=%s, next is not a resend | %s\n' "$name-money" "$wm" "$v" | tee -a "$LOG"
+}
+NOSTATUS='{"result":{"value":[null]}}'
+sent send-empty-reply unclear 'not known whether it landed' FX_CURL_SEND_LOST="$FX/lost" FX_CURL_STATUS="$NOSTATUS"
+sent send-html-reply  unclear 'not known whether it landed' FX_CURL_SEND='<html><body>502 Bad Gateway</body></html>' FX_CURL_STATUS='<html>502</html>'
+sent send-failed-chain none   'landed but failed on chain'  FX_CURL_SEND_LOST="$FX/lost" FX_CURL_STATUS='{"result":{"value":[{"confirmationStatus":"confirmed","err":{"InstructionError":[0,{"Custom":1}]}}]}}'
+ok_case send-lost-landed 0 'it may have landed' FX_CURL_SEND_LOST="$FX/lost" FX_CURL_STATUS='{"result":{"value":[{"confirmationStatus":"confirmed","err":null}]}}' sh direct/fund-device.sh --sol 0.001 --yes
 
 # ─── nodes ───
 BOGUS_NODE="$(printf "%031d" 0 | tr 0 1)2"   # 31 ones + "2": a valid base58 address that is not a node account
@@ -516,6 +533,11 @@ CH_OPEN="2$(printf "%042d" 0 | tr 0 1)"; CH_DUE="3$(printf "%042d" 0 | tr 0 1)" 
 FX_REFUND_CH="[{\"address\":\"$CH_OPEN\",\"value\":{\"status\":0,\"escrow\":2000,\"redeemed\":0,\"close_started_at\":0}},{\"address\":\"$CH_DUE\",\"value\":{\"status\":1,\"escrow\":1000000,\"redeemed\":12,\"close_started_at\":1}}]"
 pv  payees-refund    '(.payees | any(.role == "refund" and .payer == "program" and .baseUnits == 999988)) and (.payees | any(.role == "refund" and .lamports == 2169160)) and .feeLamports >= 15000 and .rentLamports == 0'     FX_MATCH='channel search' FX_OUT="$FX_REFUND_CH" sh direct/refund.sh
 pv  payees-close-all '(.payees | map(select(.role == "transfer" and .to == $h)) | length) >= 1 and .feeLamports >= 5000'     sh direct/close-all.sh --to "$HOLDER"
+# two tDVPN token accounts on the owner: the preview sends both balances and both rents
+TA1='{"pubkey":"FaultsShimTokenAccount1","account":{"owner":"TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb","lamports":2000,"data":{"parsed":{"info":{"tokenAmount":{"amount":"1000000","decimals":6}}}}}}'
+TA2='{"pubkey":"FaultsShimTokenAccount2","account":{"owner":"TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb","lamports":3000,"data":{"parsed":{"info":{"tokenAmount":{"amount":"2000000","decimals":6}}}}}}'
+pv  close-all-2-accounts '.payees | any(.role == "transfer" and .to == $h and .baseUnits == 3000000 and .lamports == 5000)' \
+    FX_CURL_TACCTS="{\"result\":{\"value\":[$TA1,$TA2]}}" sh direct/close-all.sh --to "$HOLDER"
 
 # ─── sessions + tunnel ───
 ok_case already-connected 0 '' FX_MATCH='client sessions' FX_OUT="{\"sessions\":[{\"id\":\"fx-1\",\"status\":\"active\",\"node\":\"$NO_TA\",\"channel\":\"$NO_TA\"}]}" sh direct/connect.sh   # connect while connected: ok, alreadyConnected
@@ -631,7 +653,14 @@ printf '%064d  bin/sentinel-dvpnd\n' 0 > "$FX/bdl/SHA256SUMS"
 kf  bundle-mismatch      checksum-mismatch BUNDLE_DIR="$FX/bdl"
 ( cd "$FX/bdl" && fx_sha256 bin/sentinel-dvpnd > SHA256SUMS && printf '%064d  bin/sentinel-dvpn\n' 0 >> SHA256SUMS )
 kf  bundle-listed-absent checksum-mismatch BUNDLE_DIR="$FX/bdl"   # a listed file that is not there is never skipped
-rm -rf "$FX/bdl"
+# BUNDLE_SUMS_SHA256 pins the release's SHA256SUMS. The right hash gets past it, to the archive that is not there.
+# BUNDLE_DIR= : with one set (macOS runs) install.sh would never read BUNDLE_URL
+mkdir -p "$FX/brel"; for ba in linux-amd64 darwin-arm64; do printf '%064d  standalone-%s.tar.gz\n' 0 "$ba"; done > "$FX/brel/SHA256SUMS"
+BSUM=$(cd "$FX/brel" && fx_sha256 SHA256SUMS | cut -d' ' -f1)
+kf  bundle-pin-mismatch  checksum-mismatch BUNDLE_DIR= BUNDLE_URL="file://$FX/brel" BUNDLE_SUMS_SHA256="$(printf '%064d' 0)"
+kf  bundle-pin-empty     checksum-mismatch BUNDLE_DIR= BUNDLE_URL="file://$FX/brel" BUNDLE_SUMS_SHA256=
+kf  bundle-pin-right     download-failed   BUNDLE_DIR= BUNDLE_URL="file://$FX/brel" BUNDLE_SUMS_SHA256="$BSUM"
+rm -rf "$FX/bdl" "$FX/brel"
 kf  keyfile-mode-644     key-unsafe    KEYFILE="$FX/k-644.json"
 kf  keyfile-not-a-key    usage         KEYFILE="$FX/k-bad.json"
 kf  keyfile-install-none keyfile-missing KEYFILE="$FX/k-none.json"

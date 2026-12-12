@@ -195,6 +195,15 @@ Invoke-Direct {
     $r1 = Invoke-TryRaw sentinel-dvpn @('client', 'start', '--instance', $INSTANCE, '--node', $node, '--new-channel', '--mode', 'voucher', '--escrow-base-units', "$escrow")
     if ($r1.ok) { $out = $r1.out }
     else {
+      # node-unreachable (as connect.sh 69137c0): the node's session API did not answer, yet the deposit may be open
+      if (-not (Test-RpcBusy $r1.err) -and $r1.err -match '/v1/sessions' -and $r1.err -match 'deadline exceeded|Timeout exceeded|timed out|connection refused|no route to host') {
+        $chs3 = @(Read-Json (Invoke-Try unclear sentinel-dvpn @('channel', 'search', '--owner', $owner, '--node', $node)) 'channel search' unclear | Where-Object { $_ })
+        $left = [string](@($chs3 | Where-Object { $_.value.status -eq 0 }) | Select-Object -First 1).address
+        if ($left) {
+          Fail $E_OTHER node-unreachable "node $node did not answer its session API ($(Get-Squash $r1.err 300)); the deposit is open in channel $left" (D refund) open `
+            "A deposit is open in channel ${left}: refund --yes starts its close, and the unused part comes back after the 2 h close wait. Pick another node with NODE=."
+        }
+      }
       if (-not (Test-RpcBusy $r1.err)) { Invoke-Classify (Get-Squash $r1.err) unclear }
       Write-Note 'RPC busy (429) on client start: checking for a channel, then retrying once in 30 s'
       Start-Sleep -Seconds 30

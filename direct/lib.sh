@@ -105,6 +105,7 @@ MAIN_PID=$$
 FAIL_CODE_FILE=$(mktemp)
 LAST_RUN_FILE=$(mktemp)
 MONEY_STATE=none          # what is at risk if the script dies here; connect.sh raises it before client start
+SENT_NEXT=""; SENT_NOTE=""   # sol_send sets both while a sent transaction is not confirmed yet
 EXIT_EXTRA=""             # cleanup a script adds (it must not replace the EXIT trap)
 trap 'c=$(cat "$FAIL_CODE_FILE" 2>/dev/null); exit "${c:-1}"' USR1
 trap 'exit 143' TERM HUP
@@ -123,8 +124,9 @@ on_exit() {
       130|143) code=interrupted; msg="stopped by a signal (exit $rc) during: ${last:-start}"; nx="$CMD" ;;
       *) code=unknown; msg="stopped (exit $rc) at: ${last:-start}" ;;
     esac
+    [ -z "$SENT_NEXT" ] || nx=$SENT_NEXT   # stopped while a sent transaction was unconfirmed: look before a rerun
     printf '{"ok":false,"step":"%s","code":"%s","money":"%s","moneyNote":"%s","error":"%s","next":"%s"}\n' \
-      "${STEP:-direct}" "$code" "$MONEY_STATE" "$(jstr "$(money_note "$MONEY_STATE")")" "$(jstr "$msg")" "$(jstr "$(carry "$nx")")" >&3
+      "${STEP:-direct}" "$code" "$MONEY_STATE" "$(jstr "${SENT_NOTE:-$(money_note "$MONEY_STATE")}")" "$(jstr "$msg")" "$(jstr "$(carry "$nx")")" >&3
     rc=1
   fi
   rm -f "$FAIL_CODE_FILE" "$LAST_RUN_FILE"
@@ -779,28 +781,46 @@ sol_send() {
   ss_pub=$(openssl pkey -in "$ss_pem" -pubout -outform DER | tail -c 32 | od -An -tx1 | tr -d ' \n')
   [ "$ss_pub" = "$(cat "$ss_work/pub.hex")" ] \
     || { rm -rf "$ss_work"; fail "$E_OTHER" unknown "openssl derived a different public key; not signing" "sentinel-dvpn key show owner" none; }
-  openssl pkeyutl -sign -inkey "$ss_pem" -rawin -in "$ss_work/msg.bin" -out "$ss_work/sig.bin"
+  openssl pkeyutl -sign -inkey "$ss_pem" -rawin -in "$ss_work/msg.bin" -out "$ss_work/sig.bin" || : > "$ss_work/sig.bin"
   rm -f "$ss_pem"
+  # the signature is known before anything is sent: whatever sendTransaction answers, this is what to look for
+  TX_SIG=$(python3 -I "$HERE/soltx.py" sig "$ss_work/sig.bin") \
+    || { rm -rf "$ss_work"; fail "$E_OTHER" unknown "could not sign: $ss_what (see the error above); nothing was sent" "sentinel-dvpn key show owner" none; }
   ss_tx=$( (printf '\001'; cat "$ss_work/sig.bin" "$ss_work/msg.bin") | plat_b64)
   rm -rf "$ss_work"
-  printf '+ sendTransaction (%s)\n' "$ss_what" >&2
-  ss_res=$(sol_rpc "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"sendTransaction\",\"params\":[\"$ss_tx\",{\"encoding\":\"base64\",\"preflightCommitment\":\"confirmed\"}]}")
-  TX_SIG=$(echo "$ss_res" | jq -r '.result // empty')
-  if [ -z "$TX_SIG" ]; then
-    ss_err=$(echo "$ss_res" | jq -c '.error // .' | cut -c1-300)
-    case $ss_err in
-      *"429"*|*"Too Many"*) fail "$E_NETWORK" rpc-busy "$ss_err" "sleep 30 && $CMD" none ;;
-      *) fail "$E_OTHER" unknown "sendTransaction refused ($ss_what): $ss_err" "$CMD" none ;;
-    esac
-  fi
-  ss_i=0; ss_st=""
+  printf '+ sendTransaction (%s) signature %s\n' "$ss_what" "$TX_SIG" >&2
+  # from here until the answer is known, a kill must not say "nothing paid, run it again" (on_exit reads these)
+  ss_prev=$MONEY_STATE; MONEY_STATE=$ss_money
+  SENT_NEXT="sh direct/fund-request.sh"
+  SENT_NOTE="It is not known whether transaction $TX_SIG landed: read the balances (sh direct/fund-request.sh) before you rerun."
+  ss_res=$(sol_rpc "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"sendTransaction\",\"params\":[\"$ss_tx\",{\"encoding\":\"base64\",\"preflightCommitment\":\"confirmed\"}]}") || ss_res=""
+  # refused = a parsed JSON-RPC error, nothing else. No reply, a cut connection or an HTML page says nothing about
+  # the transaction: it may have landed, so the signature is polled. "already been processed" means it did land.
+  ss_err=$(printf '%s' "$ss_res" | jq -c 'if type == "object" then (.error // empty) else empty end' 2>/dev/null | cut -c1-300) || ss_err=""
+  case $ss_err in
+    "") printf '%s' "$ss_res" | jq -e 'type == "object" and (.result | type == "string")' >/dev/null 2>&1 \
+          || echo "sendTransaction gave no usable reply ($(printf '%s' "${ss_res:-no reply}" | tr '\n' ' ' | cut -c1-120)): it may have landed; looking for $TX_SIG" >&2 ;;
+    *"already been processed"*|*AlreadyProcessed*) echo "the RPC already has $TX_SIG; reading its status" >&2 ;;
+    *) MONEY_STATE=$ss_prev; SENT_NEXT=""; SENT_NOTE=""
+       case $ss_err in
+         *"429"*|*"Too Many"*) fail "$E_NETWORK" rpc-busy "$ss_err" "sleep 30 && $CMD" none ;;
+         *) fail "$E_OTHER" unknown "sendTransaction refused ($ss_what): $ss_err" "$CMD" none ;;
+       esac ;;
+  esac
+  ss_i=0
   while [ $ss_i -lt 30 ]; do
-    ss_st=$(sol_rpc "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"getSignatureStatuses\",\"params\":[[\"$TX_SIG\"]]}" | jq -r '.result.value[0].confirmationStatus // empty')
-    case $ss_st in confirmed|finalized) return 0 ;; esac
+    # "<status> <ok|failed>"; a read that fails or is not JSON is only a missed read
+    ss_st=$(sol_rpc "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"getSignatureStatuses\",\"params\":[[\"$TX_SIG\"]]}" \
+      | jq -r '.result.value[0] // empty | "\(.confirmationStatus) \(if .err == null then "ok" else "failed" end)"' 2>/dev/null) || ss_st=""
+    case $ss_st in
+      "confirmed ok"|"finalized ok") MONEY_STATE=$ss_prev; SENT_NEXT=""; SENT_NOTE=""; return 0 ;;
+      "confirmed failed"|"finalized failed")
+        fail "$E_OTHER" unknown "transaction $TX_SIG ($ss_what) landed but failed on chain" "sh direct/fund-request.sh" none \
+          "Nothing was moved; only the transaction fee was paid." ;;
+    esac
     sleep 2; ss_i=$((ss_i + 1))
   done
-  fail "$E_OTHER" unknown "sent $TX_SIG ($ss_what) but not confirmed within 60 s" "sh direct/fund-request.sh" "$ss_money" \
-    "It is not known whether it landed: read the balances (sh direct/fund-request.sh) before you rerun."
+  fail "$E_OTHER" unknown "sent $TX_SIG ($ss_what): not known whether it landed (not confirmed within 60 s)" "$SENT_NEXT" "$ss_money" "$SENT_NOTE"
 }
 
 # chain_now: the chain's clock (block time of the latest confirmed slot); the local clock if the RPC has none

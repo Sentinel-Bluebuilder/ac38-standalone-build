@@ -128,6 +128,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      # GitHub masks only the whole secret: mask the wss form and the bare api-key too, before anything can print
+      # them, and prove the redaction on a dummy value before the secret is used
+      - name: mask the RPC secret's forms, self-test the redaction
+        run: |
+          python3 -I direct/macos/ci/redact.py --mask
+          python3 -I direct/macos/ci/redact.py --self-test
       # the runner context is not available in a job-level env: (GitHub rejects the whole file); set it here
       - name: paths
         run: echo "KEYFILE=$RUNNER_TEMP/walk-key/owner.json" >> "$GITHUB_ENV"
@@ -162,9 +168,6 @@ jobs:
         run: |
           if [ -z "$BUNDLE_URL_IN" ]; then export BUNDLE_DIR="$RUNNER_TEMP/bundle"; else export BUNDLE_URL="$BUNDLE_URL_IN"; fi
           /bin/bash direct/macos/ci/walk.sh
-      - name: summary
-        if: always()
-        run: cat "$EV/RESULT.md" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || echo 'no RESULT.md' >> "$GITHUB_STEP_SUMMARY"
       - name: stop any session and the service (always)
         if: always()
         run: |
@@ -206,31 +209,11 @@ jobs:
         id: scrub
         if: always()
         run: |
-          [ -n "$RPC_URL" ] || { echo 'no RPC secret: nothing to scrub'; exit 0; }
-          [ -d "$EV" ] || { echo 'no evidence dir'; exit 0; }
-          rc=0
-          python3 -I - "$EV" <<'PY' || rc=$?
-          import os, re, sys
-          u = os.environ['RPC_URL']
-          w = re.sub(r'^https:', 'wss:', re.sub(r'^http:', 'ws:', u))
-          k = re.search(r'[?&]api[-_]?key=([^&]+)', u)
-          needles = [x for x in {u, w, k.group(1) if k else ''} if len(x) >= 8]
-          n = 0
-          for root, _, files in os.walk(sys.argv[1]):
-              for f in files:
-                  p = os.path.join(root, f)
-                  b = open(p, 'rb').read(); o = b
-                  for x in sorted(needles, key=len, reverse=True):
-                      b = b.replace(x.encode(), b'***')
-                  if b != o:
-                      open(p, 'wb').write(b); n += 1
-          left = [os.path.join(r, f) for r, _, fs in os.walk(sys.argv[1]) for f in fs
-                  if any(x.encode() in open(os.path.join(r, f), 'rb').read() for x in needles)]
-          print(f'scrub: {n} file(s) changed, {len(needles)} form(s) of the secret')
-          if left:
-              print(f'::error::the RPC secret is still in {len(left)} evidence file(s)'); sys.exit(1)
-          PY
-          [ "$rc" = 0 ] || { echo 'scrub failed: deleting the evidence so nothing is uploaded'; rm -rf "$EV"; exit 1; }
+          rc=0; python3 -I direct/macos/ci/redact.py "$EV" || rc=$?
+          [ "$rc" = 0 ] || { echo "::error::redaction failed (exit $rc): deleting the evidence, nothing is published"; rm -rf "$EV"; exit 1; }
+      - name: summary
+        if: always() && steps.scrub.outcome == 'success'
+        run: cat "$EV/RESULT.md" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || echo 'no RESULT.md' >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: always() && steps.scrub.outcome == 'success'
         with:

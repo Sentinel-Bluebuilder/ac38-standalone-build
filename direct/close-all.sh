@@ -48,19 +48,20 @@ DEVICE=$(device_address)
 bal() { try none sentinel-dvpn wallet balance --owner "$1" 2>/dev/null; }
 sol() { awk -v l="$1" 'BEGIN { printf "%.9f", l / 1000000000 }'; }
 
-# tacct <owner>: sets TACCT = "<token account> <program> <amount> <decimals> <lamports>" of its tDVPN token account,
-# or empty when it has none. Runs in this shell (not $(…)) so an RPC that does not answer ends the script as
+# tacct <owner>: sets TACCTS = one line "<token account> <program> <amount> <decimals> <lamports>" per tDVPN token
+# account it has (a wallet can have several), and TACCT = the first; both empty when it has none. Runs in this shell (not $(…)) so an RPC that does not answer ends the script as
 # rpc-unavailable instead of reading as "no token account".
 tacct() {
   ta_res=$(sol_rpc "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"getTokenAccountsByOwner\",\"params\":[\"$1\",{\"mint\":\"$MINT\"},{\"encoding\":\"jsonParsed\",\"commitment\":\"confirmed\"}]}")
   printf '%s' "$ta_res" | jq -e '.result.value | type == "array"' >/dev/null 2>&1 \
     || fail "$E_NETWORK" rpc-unavailable "cannot read the token accounts of $1 from $NODE_RPC: $(printf '%s' "$ta_res" | tr '\n' ' ' | cut -c1-200)" "sleep 60 && $CMD" none
-  TACCT=$(printf '%s' "$ta_res" | jq -r '.result.value[0] // empty | "\(.pubkey) \(.account.owner) \(.account.data.parsed.info.tokenAmount.amount) \(.account.data.parsed.info.tokenAmount.decimals) \(.account.lamports)"')
+  TACCTS=$(printf '%s' "$ta_res" | jq -r '.result.value[] | "\(.pubkey) \(.account.owner) \(.account.data.parsed.info.tokenAmount.amount) \(.account.data.parsed.info.tokenAmount.decimals) \(.account.lamports)"')
+  TACCT=$(printf '%s\n' "$TACCTS" | head -n 1)
 }
 
 # The tDVPN needs a token account at --to. Checked before anything is signed (refund.sh withdraws into the
 # owner's token account, so any owner token account means tDVPN will be sent).
-tacct "$OWNER"; TA_OWNER=$TACCT
+tacct "$OWNER"; TA_OWNER=$TACCTS
 tacct "$TO"; TA_TO=$TACCT
 if [ -n "$TA_OWNER" ] && [ -z "$TA_TO" ]; then
   fail "$E_OPERATOR" no-token-account "$TO has no tDVPN token account to receive the owner's tDVPN" "sh direct/close-all.sh --help" none \
@@ -76,9 +77,10 @@ if [ "$YES" != 1 ]; then
   # payees: refund.sh's own (money coming back), then the sends to --to
   PAYEES=$(printf '%s' "$RP" | jq -c '.payees // []' 2>/dev/null | sed 's/^\[//; s/\]$//') || PAYEES=""
   fee_tx $(( $(printf '%s' "$RP" | jq -r '.feeLamports // 0' 2>/dev/null || echo 0) / 5000 ))
-  TA=$TA_OWNER; TR=$(echo "$TA" | awk '{print $5}')
-  if [ -n "$TA" ]; then
-    payee transfer "$TO" "$OD" "$TR" no owner && fee_tx 1   # transferChecked + closeAccount: tDVPN and the token account rent
+  if [ -n "$TA_OWNER" ]; then   # every token account: transferChecked + closeAccount, its tDVPN and its rent
+    OD=$(printf '%s\n' "$TA_OWNER" | awk '{ s += $3 } END { printf "%.0f", s }')
+    TR=$(printf '%s\n' "$TA_OWNER" | awk '{ s += $5; n++ } END { printf "%.0f", s }')
+    payee transfer "$TO" "$OD" "$TR" no owner && fee_tx "$(printf '%s\n' "$TA_OWNER" | wc -l | tr -d ' ')"
   fi
   [ "$OL" -gt $((2 * FEE)) ] && payee transfer "$TO" 0 $((OL - 2 * FEE)) no owner && fee_tx 1
   [ "$DL" -gt "$FEE" ] && payee transfer "$TO" 0 $((DL - FEE)) no device && fee_tx 1
@@ -103,10 +105,9 @@ MONEY_STATE=none
 
 # ─── 3. owner: all tDVPN (transferChecked) + close its token account (rent to --to), then all SOL ───
 SIGS=""
-tacct "$OWNER"
-set -- $TACCT
-if [ $# = 5 ]; then
-  SRC=$1; TPROG=$2; AMT=$3; DEC=$4
+tacct "$OWNER"; TA_OWNER=$TACCTS
+while read -r SRC TPROG AMT DEC _ <&4; do   # fd 4: nothing inside the loop can eat the list
+  [ -n "$SRC" ] || continue
   DST=""
   if [ "$AMT" -gt 0 ]; then
     tacct "$TO"; DST=$(echo "$TACCT" | awk '{print $1}')
@@ -116,8 +117,15 @@ if [ $# = 5 ]; then
   fi
   sol_send "$OWNER_KEY" "$OWNER" none "transferChecked $AMT base units $SRC -> $DST + closeAccount $SRC (rent to $TO)" \
     token "$SRC" "$MINT" "${DST:-$SRC}" "$AMT" "$DEC" "$TPROG" "$TO"
-  SIGS="$SIGS\"owner-tdvpn\":\"$TX_SIG\","; sleep 5
-fi
+  echo "swept token account $SRC: $TX_SIG" >&2
+  SIGS="\"owner-tdvpn\":\"$TX_SIG\","; sleep 5   # the JSON line carries the last one; stderr has them all
+done 4<<EOF
+$TA_OWNER
+EOF
+# before the SOL goes (it pays the fees): no tDVPN token account may be left
+tacct "$OWNER"
+[ -z "$TACCTS" ] || fail "$E_OTHER" sweep-incomplete "the owner still has a tDVPN token account: $(echo "$TACCT" | awk '{print $1 " with " $3 " base units"}'); its SOL was not sent yet" \
+  "sleep 30 && sh direct/close-all.sh --to $TO --yes" none "No deposit is open; what is left is still on this box's keys and a rerun sends it."
 OL=$(bal "$OWNER" | jq -r .lamports)
 if [ "$OL" -gt "$FEE" ]; then
   sol_send "$OWNER_KEY" "$OWNER" none "System transfer $((OL - FEE)) lamports $OWNER -> $TO" sol "$TO" $((OL - FEE))

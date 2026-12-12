@@ -10,6 +10,7 @@
 #   2. gets the bundle and checks every file against its SHA-256 before anything is installed:
 #        BUNDLE_DIR=<dir>  an unpacked bundle you already have (bin/, v2ray/, xray/, hysteria2/, SHA256SUMS)
 #        BUNDLE_URL=<url>  the standalone release: SHA256SUMS + standalone-<os>-<arch>.tar.gz
+#                          BUNDLE_SUMS_SHA256=<hex>: refuse a SHA256SUMS with any other SHA-256 (get.sh sets it)
 #        neither           the direct-v1 release (sentinel-dvpnd + sentinel-dvpn, direct/SHA256SUMS) plus V2Ray,
 #                          Xray and Hysteria2 from their publishers, pinned by version + SHA-256 as the Linux app
 #                          (the Linux app's build/deps.lock.json); BUILD=1 builds the two Sentinel binaries with direct/build.sh
@@ -102,21 +103,29 @@ if [ -n "$BUNDLE_DIR" ]; then
     || fail "$E_SAFETY" checksum-mismatch "BUNDLE_DIR=$BUNDLE_DIR: a file differs from its SHA256SUMS (above); nothing installed" "env -u BUNDLE_DIR sudo sh direct/install.sh" none
   B=$BUNDLE_DIR
 elif [ -n "$BUNDLE_URL" ]; then
+  # a retry keeps the bundle and its pin: without them it would install the direct-v1 release instead
+  BRETRY="sudo BUNDLE_URL=$BUNDLE_URL ${BUNDLE_SUMS_SHA256:+BUNDLE_SUMS_SHA256=$BUNDLE_SUMS_SHA256 }sh direct/install.sh"
   BA=standalone-$OSN-$ARCH.tar.gz
-  step "$E_NETWORK" download-failed "sleep 60 && sudo sh direct/install.sh" none curl -fsSL -o "$TMP/SHA256SUMS" "$BUNDLE_URL/SHA256SUMS"
+  step "$E_NETWORK" download-failed "sleep 60 && $BRETRY" none curl -fsSL -o "$TMP/SHA256SUMS" "$BUNDLE_URL/SHA256SUMS"
+  # BUNDLE_SUMS_SHA256 (get.sh passes it): the SHA-256 the release's SHA256SUMS must have. Set but empty is refused too
+  if [ -n "${BUNDLE_SUMS_SHA256+set}" ]; then
+    printf '%s  SHA256SUMS\n' "$BUNDLE_SUMS_SHA256" > "$TMP/sums.sum"
+    plat_sha256_check "$TMP/sums.sum" "$TMP" \
+      || fail "$E_SAFETY" checksum-mismatch "$BUNDLE_URL/SHA256SUMS does not have the SHA-256 in BUNDLE_SUMS_SHA256 ($BUNDLE_SUMS_SHA256); nothing installed" "curl -fsSL $BUNDLE_URL/SHA256SUMS" none
+  fi
   if ! grep -E "^[0-9a-f]{64} [ *]?$BA\$" "$TMP/SHA256SUMS" > "$TMP/archive.sum"; then
     # the bundle is built per CPU as the patched daemon exists (today linux-amd64 only): no asset = this CPU is not supported yet
     grep -qE " [ *]?standalone-$OSN-[a-z0-9]+[.]tar[.]gz\$" "$TMP/SHA256SUMS" \
       && fail "$E_USAGE" unsupported-arch "the standalone bundle has no $OSN-$ARCH build yet (it lists: $(grep -oE "standalone-$OSN-[a-z0-9]+" "$TMP/SHA256SUMS" | tr '\n' ' ')); nothing installed. Use the app (Path A)" "grep -n -A6 'Two paths' AGENTS.md" none
     fail "$E_SAFETY" checksum-mismatch "$BUNDLE_URL/SHA256SUMS lists no standalone-$OSN archive; nothing installed" "curl -fsSL $BUNDLE_URL/SHA256SUMS" none
   fi
-  step "$E_NETWORK" download-failed "sleep 60 && sudo sh direct/install.sh" none curl -fsSL -o "$TMP/$BA" "$BUNDLE_URL/$BA"
+  step "$E_NETWORK" download-failed "sleep 60 && $BRETRY" none curl -fsSL -o "$TMP/$BA" "$BUNDLE_URL/$BA"
   plat_sha256_check "$TMP/archive.sum" "$TMP" \
-    || fail "$E_SAFETY" checksum-mismatch "$BA differs from $BUNDLE_URL/SHA256SUMS; nothing installed" "sleep 60 && sudo sh direct/install.sh" none
+    || fail "$E_SAFETY" checksum-mismatch "$BA differs from $BUNDLE_URL/SHA256SUMS; nothing installed" "sleep 60 && $BRETRY" none
   step "$E_OTHER" install-failed "sudo sh direct/install.sh" none tar -xzf "$TMP/$BA" -C "$B"
   [ -f "$B/SHA256SUMS" ] || fail "$E_SAFETY" checksum-mismatch "$BA has no SHA256SUMS inside; nothing installed" "curl -fsSL $BUNDLE_URL/SHA256SUMS" none
   plat_sha256_check "$B/SHA256SUMS" "$B" \
-    || fail "$E_SAFETY" checksum-mismatch "a file in $BA differs from its SHA256SUMS (above); nothing installed" "sleep 60 && sudo sh direct/install.sh" none
+    || fail "$E_SAFETY" checksum-mismatch "a file in $BA differs from its SHA256SUMS (above); nothing installed" "sleep 60 && $BRETRY" none
 else
   # direct-v1: the two Sentinel binaries (direct/SHA256SUMS), plus the three protocol programs, pinned like the Linux app
   mkdir -p "$B/bin"
