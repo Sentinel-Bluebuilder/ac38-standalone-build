@@ -217,6 +217,20 @@ sh direct/close-all.sh --to <address> --yes
 
 Your owner key stays in `~/.sentinel-dvpn/keys/owner.json`.
 
+**Linux**:
+
+```sh
+sudo sentinel-dvpnd service uninstall --instance c1
+sudo rm -rf /var/lib/sentinel-dvpn/c1 /run/sentinel-dvpn/c1 /etc/sentinel-dvpn/c1.env
+if sudo rmdir /var/lib/sentinel-dvpn; then
+  sudo rm -rf /etc/sentinel-dvpn /run/sentinel-dvpn /usr/local/lib/sentinel-direct /usr/local/bin/sentinel-dvpnd /usr/local/bin/sentinel-dvpn
+  for d in /etc/wireguard /etc/amnezia/amneziawg /etc/openvpn/client /etc/openvpn/server /etc/hysteria /usr/local/etc/v2ray /usr/local/etc/xray; do sudo rm -rf "$d/sentinel-dvpn"; done
+fi
+rm -rf "${XDG_CACHE_HOME:-$HOME/.cache}/sentinel-direct"
+```
+
+The packages installed with apt (WireGuard, OpenVPN and others) stay.
+
 **macOS**, from the user that installed it:
 
 ```sh

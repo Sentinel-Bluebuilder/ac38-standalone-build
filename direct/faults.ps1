@@ -687,6 +687,10 @@ Set-ReleaseFile "https://fx.invalid/none`n$pin7`n"
 $r = Fx release-file-used download-failed @{ BUNDLE_URL = ''; BUNDLE_DIR = ''; RELEASE_FILE = $rfn; FX_REL = $rel } install
 $rn = Read-Field $r.last next
 Add-Result release-file-next $(if ($rn.Contains('https://fx.invalid/none') -and $rn.Contains($pin7)) { '' } else { " next=$rn;" }) 'the retry keeps the URL and the pin'
+# a first install with the kill switch on that fails half way: the retry must still ask for on
+$r = Fx retry-kill-switch download-failed @{ KILL_SWITCH = 'on'; BUNDLE_URL = ''; BUNDLE_DIR = ''; RELEASE_FILE = $rfn; FX_REL = $rel } install
+$rn = [string](Read-Field $r.last next)
+Add-Result retry-kill-switch-next $(if ($rn.Contains("`$env:KILL_SWITCH='on'; ")) { '' } else { " next=$rn;" }) 'the retry keeps KILL_SWITCH=on'
 Set-ReleaseFile "https://fx.invalid`n$pin7`n"
 $r = Fx release-file-pin checksum-mismatch @{ BUNDLE_URL = ''; BUNDLE_DIR = ''; RELEASE_FILE = $rfn; FX_REL = $rel } install
 [void](Fx release-file-override download-failed @{ BUNDLE_URL = 'https://fx.invalid/none'; BUNDLE_DIR = ''; RELEASE_FILE = $rfn; FX_REL = $rel } install)   # BUNDLE_URL wins over the file
