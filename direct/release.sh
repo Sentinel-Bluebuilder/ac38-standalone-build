@@ -30,7 +30,7 @@ W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
 mkdir -p "$W/s"
 git archive HEAD direct docs/DIRECT.md docs/DIRECT-REFERENCE.md | tar -x -C "$W/s"
 rm -rf "$W/s/direct/ci" "$W/s/direct/macos/ci" "$W/s/direct/windows" "$W/s/direct/dist" \
-  "$W/s/direct/get.sh" "$W/s/direct/get.ps1" "$W/s/direct/release.sh"
+  "$W/s/direct/get.sh" "$W/s/direct/get.ps1" "$W/s/direct/release.sh" "$W"/s/direct/*.yml
 find "$W/s" -type d -exec chmod 755 {} +
 find "$W/s" -type f -exec chmod 644 {} +
 find "$W/s" -name '*.sh' -exec chmod 755 {} +

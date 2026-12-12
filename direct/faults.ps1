@@ -164,7 +164,7 @@ $all = $args -join ' '; $body = ''
 foreach ($a in $args) { if ("$a".StartsWith('@') -and (Test-Path -LiteralPath "$a".Substring(1))) { $body = [System.IO.File]::ReadAllText("$a".Substring(1)) } }
 if ($body -match 'sendTransaction' -and $env:FX_CURL_SEND_LOST) { exit 28 }   # curl's timeout: no body
 if ($body -match 'getTokenAccountsByOwner' -and $env:FX_CURL_TACCTS) { [Console]::Out.WriteLine($env:FX_CURL_TACCTS); exit 0 }
-if ($body -match 'sendTransaction') { if ($env:FX_CURL_SEND) { [Console]::Out.WriteLine($env:FX_CURL_SEND) } else { [Console]::Out.WriteLine('{"error":{"message":"faults shim: send blocked"}}') }; exit 0 }
+if ($body -match 'sendTransaction') { if ($env:FX_CURL_SEND) { [Console]::Out.WriteLine($env:FX_CURL_SEND) } else { [Console]::Out.WriteLine('{"error":{"code":-32002,"message":"faults shim: send blocked"}}') }; exit 0 }
 if ($body -match 'getSignatureStatuses' -and $env:FX_CURL_STATUS) { [Console]::Out.WriteLine($env:FX_CURL_STATUS); exit 0 }
 if ($all -match 'ipify|ifconfig\.me' -and $env:FX_IPIFY) { [Console]::Out.WriteLine($env:FX_IPIFY); exit 0 }
 if ($env:FX_REL -and $all -match 'https://fx\.invalid/(\S+)') {
@@ -445,7 +445,10 @@ $noStatus = '{"result":{"value":[null]}}'
 Sent send-empty-reply unclear 'not known whether it landed' @{ FX_CURL_SEND_LOST = '1'; FX_CURL_STATUS = $noStatus }
 Sent send-html-reply unclear 'not known whether it landed' @{ FX_CURL_SEND = '<html><body>502 Bad Gateway</body></html>'; FX_CURL_STATUS = '<html>502</html>' }
 Sent send-failed-chain none 'landed but failed on chain' @{ FX_CURL_SEND_LOST = '1'; FX_CURL_STATUS = '{"result":{"value":[{"confirmationStatus":"confirmed","err":{"InstructionError":[0,{"Custom":1}]}}]}}' }
+Sent send-32603-unknown unclear 'not known whether it landed' @{ FX_CURL_SEND = '{"error":{"code":-32603,"message":"Internal error at slot 4290"}}'; FX_CURL_STATUS = $noStatus }
 if (Test-Need send-lost-landed funded) { [void](OkCase send-lost-landed 0 'it may have landed' @{ FX_CURL_SEND_LOST = '1'; FX_CURL_STATUS = '{"result":{"value":[{"confirmationStatus":"confirmed","err":null}]}}' } fund-device @('--sol', '0.001', '--yes')) }
+# a gateway's internal error after it passed the transaction on: not a refusal either
+if (Test-Need send-32603-landed funded) { [void](OkCase send-32603-landed 0 'it may have landed' @{ FX_CURL_SEND = '{"error":{"code":-32603,"message":"Internal error"}}'; FX_CURL_STATUS = '{"result":{"value":[{"confirmationStatus":"confirmed","err":null}]}}' } fund-device @('--sol', '0.001', '--yes')) }
 # W30 offline: the message soltx.ps1 built passes its own check and fails one amount or recipient off (sol and token)
 $kp = New-Object byte[] 32; [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($kp)
 $W30S = ConvertTo-Base58 (Get-Ed25519Public $kp); $BH = '11111111111111111111111111111111'

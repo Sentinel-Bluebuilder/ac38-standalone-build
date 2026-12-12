@@ -618,18 +618,18 @@ function Send-SolTx([string]$keyFile, [string]$from, [string]$money, [string]$wh
   $script:SENT_NEXT = D fund-request
   $script:SENT_NOTE = "It is not known whether transaction $TX_SIG landed: read the balances (fund-request.ps1) before you rerun."
   $res = Get-Rpc sendTransaction "[`"$tx`",{`"encoding`":`"base64`",`"preflightCommitment`":`"confirmed`"}]"
-  # refused = a parsed JSON-RPC error, nothing else. No reply, a cut connection or an HTML page says nothing about
-  # the transaction: it may have landed, so the signature is polled. "already been processed" means it did land.
-  if ($res -and $res.error) {
-    $err = Get-Squash (ConvertTo-JLine $res.error) 300
-    if ($err -match 'already been processed|AlreadyProcessed') { Write-Note "the RPC already has $TX_SIG; reading its status" }
-    else {
-      $script:MONEY_STATE = $prev; $script:SENT_NEXT = ''; $script:SENT_NOTE = ''
-      if (Test-RpcBusy $err) { Fail $E_NETWORK rpc-busy $err ('Start-Sleep -Seconds 30; ' + $CMD) none }
-      Fail $E_OTHER unknown "sendTransaction refused ($what): $err" $CMD none
-    }
-  } elseif (-not $res -or $res.result -isnot [string]) {
-    Write-Note "sendTransaction gave no usable reply (see above): it may have landed; looking for $TX_SIG"
+  # refused, nothing paid = only an error code that proves the transaction was never passed on: -32002 (preflight),
+  # -32600 / -32601 / -32602 (bad request), 429 (rate limit); never by text. Anything else (no reply, an HTML page, another
+  # code such as a gateway's -32603) may have landed, so the signature is polled; so does "already been processed"
+  $err = if ($res -and $res.error) { Get-Squash (ConvertTo-JLine $res.error) 300 } else { '' }
+  $ec = if ($err) { [string]$res.error.code } else { '' }
+  if ($ec -in '-32002', '-32600', '-32601', '-32602', '429' -and $err -notmatch 'already been processed|AlreadyProcessed') {
+    $script:MONEY_STATE = $prev; $script:SENT_NEXT = ''; $script:SENT_NOTE = ''
+    if ($ec -eq '429') { Fail $E_NETWORK rpc-busy $err ('Start-Sleep -Seconds 30; ' + $CMD) none }
+    Fail $E_OTHER unknown "sendTransaction refused ($what): $err" $CMD none
+  }
+  if (-not $res -or $res.result -isnot [string]) {
+    Write-Note "sendTransaction gave no usable reply ($(if ($err) { $err } else { 'see above' })): it may have landed; looking for $TX_SIG"
   }
   for ($i = 0; $i -lt 30; $i++) {   # a read that fails or is not JSON is only a missed read
     $st = Get-Rpc getSignatureStatuses "[[`"$TX_SIG`"]]"

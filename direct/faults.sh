@@ -536,6 +536,10 @@ pv  payees-fund-dev  '.payees == [.payees[0]] and .payees[0].role == "transfer" 
 CH_OPEN="2$(printf "%042d" 0 | tr 0 1)"; CH_DUE="3$(printf "%042d" 0 | tr 0 1)"   # synthetic channels, built at run time
 FX_REFUND_CH="[{\"address\":\"$CH_OPEN\",\"value\":{\"status\":0,\"escrow\":2000,\"redeemed\":0,\"close_started_at\":0}},{\"address\":\"$CH_DUE\",\"value\":{\"status\":1,\"escrow\":1000000,\"redeemed\":12,\"close_started_at\":1}}]"
 pv  payees-refund    '(.payees | any(.role == "refund" and .payer == "program" and .baseUnits == 999988)) and (.payees | any(.role == "refund" and .lamports == 2169160)) and .feeLamports >= 15000 and .rentLamports == 0'     FX_MATCH='channel search' FX_OUT="$FX_REFUND_CH" sh direct/refund.sh
+# --revoke closes every grant of the owner, a replaced device's too, and names each one (no channels here, so nothing waits)
+pv  revoke-all-grants '(.what | contains("close grant FaultsGrantA (another device: FaultsOldDevice") and contains("close grant FaultsGrantB")) and (.payees | any(.role == "refund" and .lamports == 2 * 1671320)) and .feeLamports >= 15000' \
+    FX_MATCH='grant search' FX_OUT='[{"address":"FaultsGrantA","value":{"grantee":"FaultsOldDevice"}},{"address":"FaultsGrantB","value":{"grantee":"FaultsDevice"}}]' \
+    FX_MATCH2='channel search' FX_OUT2='[]' sh direct/refund.sh --revoke
 pv  payees-close-all '(.payees | map(select(.role == "transfer" and .to == $h)) | length) >= 1 and .feeLamports >= 5000'     sh direct/close-all.sh --to "$HOLDER"
 # two tDVPN token accounts on the owner: the preview sends both balances and both rents
 TA1='{"pubkey":"FaultsShimTokenAccount1","account":{"owner":"TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb","lamports":2000,"data":{"parsed":{"info":{"tokenAmount":{"amount":"1000000","decimals":6}}}}}}'

@@ -1,0 +1,68 @@
+# direct/installer-test.yml: run the one-line installers exactly as a user would, on a fresh machine per OS.
+# Installed as .github/workflows/installer-test.yml. No wallet, no secret, nothing paid: install, then the two
+# read-only commands an agent runs next. The owner key made here is new, unfunded, and dies with the runner.
+name: installer-test
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'release tag of this repo to test'
+        default: 'direct-v2-test1'
+permissions:
+  contents: read
+env:
+  REL: https://github.com/${{ github.repository }}/releases/download/${{ inputs.tag }}
+jobs:
+  unix:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - name: one-line install
+        shell: bash
+        run: |
+          mkdir -p "$HOME/t"; cd "$HOME/t"
+          set +e; curl -fsSL "$REL/get.sh" | sh > ../install.out; rc=${PIPESTATUS[1]}; set -e
+          tail -1 ../install.out; echo "exit $rc"
+          [ "$rc" = 0 ] && tail -1 ../install.out | jq -e '.ok == true and .step == "install"'
+      - name: the next commands (read-only)
+        shell: bash
+        run: |
+          cd "$HOME/t/agentic-privacy"
+          set +e
+          sh direct/fund-request.sh > ../../f.out; echo "fund-request exit $?"; tail -1 ../../f.out
+          sh direct/connect.sh > ../../c.out; echo "connect preview exit $?"; tail -1 ../../c.out
+          exit 0
+      - name: a second install over the first
+        shell: bash
+        run: |
+          cd "$HOME/t"; touch agentic-privacy/direct/stale.txt
+          set +e; curl -fsSL "$REL/get.sh" | sh > ../install2.out; rc=${PIPESTATUS[1]}; set -e
+          tail -1 ../install2.out; echo "exit $rc"; [ "$rc" = 0 ]; [ ! -e agentic-privacy/direct/stale.txt ]
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    steps:
+      - name: one-line install
+        shell: cmd
+        run: |
+          mkdir %USERPROFILE%\t
+          cd /d %USERPROFILE%\t
+          powershell -NoProfile -ExecutionPolicy Bypass -Command "irm %REL%/get.ps1 | iex" > ..\install.out
+          type ..\install.out
+      - name: check, then the next commands (read-only)
+        shell: powershell
+        run: |
+          $l = Get-Content "$env:USERPROFILE\install.out" | Where-Object { $_ -like '{*' } | Select-Object -Last 1
+          $j = $l | ConvertFrom-Json
+          if (-not $j.ok -or $j.step -ne 'install') { Write-Output "install failed: $l"; exit 1 }
+          Set-Location "$env:USERPROFILE\t\agentic-privacy"
+          $ErrorActionPreference = 'Continue'
+          foreach ($s in 'fund-request', 'connect') {
+            powershell -NoProfile -ExecutionPolicy Bypass -File "direct\$s.ps1" | Select-Object -Last 1
+            Write-Output "$s exit $LASTEXITCODE"
+          }
+          exit 0

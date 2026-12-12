@@ -3,7 +3,8 @@
 #
 #   sh direct/refund.sh                  # PREVIEW: lists what is due now, exit 2
 #   sh direct/refund.sh --yes            # does it, then tells you when to run it again
-#   sh direct/refund.sh --revoke --yes   # also closes the grant and revokes the delegate at the end
+#   sh direct/refund.sh --revoke --yes   # also closes every grant of the owner (this device's, and any left by a
+#                                        # lost or replaced device key) and revokes the delegate at the end
 #
 # The money path (docs/DIRECT-REFERENCE.md, step 8 "Refund"):
 #   1. start close  : sentinel-dvpn channel start-close-channel --channel <ch>   (open channels)
@@ -39,8 +40,14 @@ WAITING=$(echo "$CHANNELS" | jq -r --argjson now "$NOW" --argjson g "$GRACE" '[.
 ESCROW_START=$(echo "$CHANNELS" | jq '[.[] | select(.value.status == 0) | .value.escrow - .value.redeemed] | add // 0')
 ESCROW_CLOSE=$(echo "$CHANNELS" | jq --argjson now "$NOW" --argjson g "$GRACE" '[.[] | select(.value.status == 1 and (.value.close_started_at + $g) <= $now) | .value.escrow - .value.redeemed] | add // 0')
 BAL=$(try none sentinel-dvpn user search --owner "$OWNER" | jq -r '.[0].value.balance // 0')
-GRANT=""
-[ "$REVOKE" = 1 ] && GRANT=$(try none sentinel-dvpn grant search --granter "$OWNER" --grantee "$DEVICE" | jq -r '.[0].address // empty')
+# every grant the owner gave, not only this device's: an old device's grant would keep its permission and its rent.
+# One line per grant: "<grant> <device it was given to>"
+GRANTS=""
+if [ "$REVOKE" = 1 ]; then
+  GRANTS=$(try none sentinel-dvpn grant search --granter "$OWNER" | jq -r '.[]? | "\(.address) \(.value.grantee // "unknown")"')
+fi
+GRANT_IDS=$(printf '%s\n' "$GRANTS" | awk 'NF { print $1 }')
+NG=$(printf '%s\n' "$GRANT_IDS" | grep -c . || true)
 
 [ -n "$TO_START" ] && WAIT_UNTIL=$((NOW + GRACE)) || WAIT_UNTIL=0
 { [ "$WAITING" -gt 0 ] && { [ "$WAIT_UNTIL" = 0 ] || [ "$WAITING" -lt "$WAIT_UNTIL" ]; }; } && WAIT_UNTIL=$WAITING   # the earliest due
@@ -61,7 +68,15 @@ for ch in $TO_CLOSE; do WHAT="${WHAT}close $ch; "; done
 [ -n "$TO_START" ] && WHAT="${WHAT}(up to $ESCROW_START base units come back after the 2 h wait) "
 [ -n "$TO_CLOSE" ] && WHAT="${WHAT}(up to $ESCROW_CLOSE base units move to your user balance, minus what the node redeems) "
 { [ "$BAL" -gt 0 ] || [ -n "$TO_CLOSE" ]; } && WHAT="${WHAT}withdraw user balance to your wallet; "
-[ "$REVOKE" = 1 ] && [ "$WAIT_UNTIL" = 0 ] && WHAT="${WHAT}close grant ${GRANT:-none} (rent back to owner) + revoke delegate; "
+if [ "$REVOKE" = 1 ] && [ "$WAIT_UNTIL" = 0 ]; then
+  [ "$NG" -gt 0 ] || WHAT="${WHAT}no grant to close; "
+  for g in $GRANT_IDS; do
+    gd=$(printf '%s\n' "$GRANTS" | awk -v g="$g" '$1 == g { print $2; exit }')
+    [ "$gd" = "$DEVICE" ] && gd="this device" || gd="another device: $gd"
+    WHAT="${WHAT}close grant $g ($gd; rent back to owner); "
+  done
+  WHAT="${WHAT}revoke delegate; "
+fi
 
 if [ -z "$WHAT" ]; then
   if [ "$WAIT_UNTIL" -gt 0 ]; then
@@ -79,8 +94,8 @@ fee_tx "$NS"; fee_tx "$NC"   # one start-close-channel / close-channel each, sig
 { [ "$BAL" -gt 0 ] || [ "$NC" -gt 0 ]; } && fee_tx 1   # withdraw-user-balance
 [ "$BAL" -gt 0 ] && payee refund "$OWNER" "$BAL" 0 yes program
 if [ "$REVOKE" = 1 ] && [ "$WAIT_UNTIL" = 0 ]; then
-  fee_tx 2   # grant close-grant + wallet revoke-delegate
-  [ -n "$GRANT" ] && payee refund "$OWNER" 0 "$RENT_GRANT" yes program
+  fee_tx $((NG + 1))   # one grant close-grant each + wallet revoke-delegate
+  [ "$NG" = 0 ] || payee refund "$OWNER" 0 $((NG * RENT_GRANT)) yes program
 fi
 [ "$NS" -gt 0 ] && FEE_NOTE="starting a close returns nothing yet: up to $ESCROW_START base units come back on the run after the 2 h wait"
 confirm "$WHAT" "$SELF"
@@ -108,7 +123,7 @@ if [ "$WAIT_UNTIL" -gt 0 ]; then
 fi
 
 if [ "$REVOKE" = 1 ]; then
-  [ -n "$GRANT" ] && try none sentinel-dvpn grant close-grant --grant "$GRANT" >&2
+  for g in $GRANT_IDS; do try none sentinel-dvpn grant close-grant --grant "$g" >&2; done
   try none sentinel-dvpn wallet revoke-delegate >&2
 fi
 
