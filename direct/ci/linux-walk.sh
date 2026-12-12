@@ -32,7 +32,7 @@
 #
 # Env: MODE=walk|final, TO (final), EV (default ev/linux-walk-<UTC date>), PROTOCOLS (default the 6, the
 #      first gets the full walk), WALK_ESCROW, WALK_ALLOWANCE, WALK_MAX_PRICE, MCP_PROTOCOL (wireguard),
-#      MCP_MAX_PRICE (5: the same cheap node as step 1, so vpn_up reuses that open channel), NODE_BIN (node),
+#      MCP_MAX_PRICE (WALK_MAX_PRICE; vpn_up is pinned to step 1's node, so it reuses that open channel), NODE_BIN (node),
 #      TX_GAP (7), BUNDLE_URL / BUNDLE_DIR (optional reinstall), REPO_SHA (the commit, when this is an export)
 #
 # Evidence: $EV/<group>/NN-<name>.{cmd,out,err,rc} with group = setup, <protocol>, faults, mcp or final
@@ -56,7 +56,9 @@ WALK_ESCROW=${WALK_ESCROW:-5000000}
 WALK_ALLOWANCE=${WALK_ALLOWANCE:-50000000}
 WALK_MAX_PRICE=${WALK_MAX_PRICE:-50}
 MCP_PROTOCOL=${MCP_PROTOCOL:-wireguard}
-MCP_MAX_PRICE=${MCP_MAX_PRICE:-5}
+MCP_MAX_PRICE=${MCP_MAX_PRICE:-$WALK_MAX_PRICE}
+# the wallet need: one ESCROW deposit per protocol (fund-request's own minimum is a whole GB at today's pick)
+set -- $PROTOCOLS; WALK_MIN_DVPN=$((WALK_ESCROW * $#)); set --
 NODE_BIN=${NODE_BIN:-node}
 TX_GAP=${TX_GAP:-7}
 OWNER_KEY=$HOME/.sentinel-dvpn/keys/owner.json
@@ -104,7 +106,7 @@ connected() {   # <protocol>: the connect line's IPs for the PROOF row
 
 if [ "$MODE" = dry ]; then
   # ─── dry: every non-signing step, for real ───
-  step setup fund-request 0 sh direct/fund-request.sh
+  step setup fund-request 0 env MIN_DVPN="$WALK_MIN_DVPN" sh direct/fund-request.sh
   for p in $PROTOCOLS; do
     step "$p" connect-preview 0 env PROTOCOL="$p" ESCROW="$WALK_ESCROW" ALLOWANCE="$WALK_ALLOWANCE" MAX_PRICE="$WALK_MAX_PRICE" sh direct/connect.sh
   done
@@ -126,7 +128,7 @@ elif [ "$MODE" = walk ]; then
   elif [ -n "${BUNDLE_DIR:-}" ]; then
     step setup install 0 sudo BUNDLE_DIR="$BUNDLE_DIR" sh direct/install.sh
   fi
-  step setup fund-request 0 sh direct/fund-request.sh
+  step setup fund-request 0 env MIN_DVPN="$WALK_MIN_DVPN" sh direct/fund-request.sh
   if [ "$RC" != 0 ]; then
     echo "not funded (or the balances could not be read): no connect runs; see $EV/setup" >&2
   else
@@ -135,6 +137,8 @@ elif [ "$MODE" = walk ]; then
     step "$FIRST" connect-preview 0 env PROTOCOL="$FIRST" ESCROW="$WALK_ESCROW" ALLOWANCE="$WALK_ALLOWANCE" MAX_PRICE="$WALK_MAX_PRICE" sh direct/connect.sh
     step "$FIRST" connect 1 env PROTOCOL="$FIRST" ESCROW="$WALK_ESCROW" ALLOWANCE="$WALK_ALLOWANCE" MAX_PRICE="$WALK_MAX_PRICE" sh direct/connect.sh --yes
     if [ "$RC" = 0 ]; then connected "$FIRST"; routes "$FIRST" connected; fi
+    # vpn_up later reuses this node's open channel (the MCP server clears ESCROW: a new deposit there is a whole GB)
+    FIRST_NODE=$(printf '%s' "$LAST" | jq -r '.node // empty' 2>/dev/null)
     step "$FIRST" status 0 sh direct/status.sh
     step "$FIRST" disconnect 0 sh direct/disconnect.sh
     routes "$FIRST" after
@@ -152,10 +156,15 @@ elif [ "$MODE" = walk ]; then
     done
 
     # ─── 4. MCP through the scripts (direct backend) ───
-    if command -v "$NODE_BIN" >/dev/null 2>&1; then
+    if [ -z "${FIRST_NODE:-}" ]; then
+      # no node from step 1: an unpinned vpn_up would pay a whole-GB deposit (the server clears ESCROW), so none runs
+      echo "step 1 recorded no node: the MCP cell did not run (nothing paid)" >&2
+      printf '{"n":%s,"group":"mcp","name":"skipped","rc":1,"ok":false,"code":"no-first-node","json":null}\n' "$((N + 1))" >> "$EV/steps.jsonl"
+      N=$((N + 1))
+    elif command -v "$NODE_BIN" >/dev/null 2>&1; then
       step mcp vpn_agent_status 0 env AGENTIC_PRIVACY_BACKEND=direct "$NODE_BIN" direct/ci/mcp-call.mjs vpn_agent_status '{}'
       step mcp vpn_up 1 env AGENTIC_PRIVACY_BACKEND=direct "$NODE_BIN" direct/ci/mcp-call.mjs vpn_up \
-        "{\"protocol\":\"$MCP_PROTOCOL\",\"max_price\":\"$MCP_MAX_PRICE\",\"yes\":true}"
+        "{\"protocol\":\"$MCP_PROTOCOL\",\"node\":\"$FIRST_NODE\",\"max_price\":\"$MCP_MAX_PRICE\",\"yes\":true}"
       step mcp vpn_status 0 env AGENTIC_PRIVACY_BACKEND=direct "$NODE_BIN" direct/ci/mcp-call.mjs vpn_status '{}'
       step mcp vpn_down 1 env AGENTIC_PRIVACY_BACKEND=direct "$NODE_BIN" direct/ci/mcp-call.mjs vpn_down '{"yes":true}'
     else
