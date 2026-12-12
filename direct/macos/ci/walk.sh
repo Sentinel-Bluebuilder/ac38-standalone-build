@@ -127,6 +127,9 @@ daemon_state() {
   } > "$EV/daemon-$1.txt"
 }
 
+# a failed try that a later try of the same step replaced does not count: its number goes here
+SUPERSEDED=" "
+
 # ─── checks: a full daemon start without money ───
 # The daemon passes its grant check when the configured owner is its own key, so here (throwaway runner, after the
 # install proof) client.toml's owner becomes the device address. Then it must get past the websocket check and open
@@ -143,6 +146,18 @@ probe_start() {
   echo "{\"ok\":false,\"step\":\"$1\",\"code\":\"daemon-unavailable\",\"money\":\"none\"}"; return 1
 }
 if [ "$RC" = 0 ] && [ "$MODE" = checks ]; then
+  # a paid run's order: user-level looks into the instance folder start right after the install added the user to the
+  # group. macOS caches a "not a member" answer, so an early look may keep failing long after the install.
+  INST=$LAST
+  ( i=0; was=""
+    while [ $i -le 400 ]; do
+      now=no; [ ! -r "$HOME_C1" ] || now=yes
+      [ "$now" = "$was" ] || echo "t=$i s after install: user can read the instance folder: $now"
+      was=$now; sleep 5; i=$((i + 5))
+    done ) > "$EV/folder-view.txt" 2>&1 &
+  VIEW=$!
+  step fund-request-preview 0 sh direct/fund-request.sh   # read-only, as the second step of a paid run (exit 4 = not funded, fine)
+  SUPERSEDED="$SUPERSEDED$N "; LAST=$INST
   DEV_ADDR=$(printf '%s' "$LAST" | jq -r '.device // empty')
   OWN_ADDR=$(printf '%s' "$LAST" | jq -r '.owner // empty')
   OWN_FILE=$(sudo grep -rlE --include='*.toml' "^owner[ ]*=[ ]*['\"]$OWN_ADDR" "$HOME_C1" 2>/dev/null | head -1)   # root reads the folder, not a glob of ours
@@ -165,14 +180,13 @@ if [ "$RC" = 0 ] && [ "$MODE" = checks ]; then
     } > "$EV/socket-view.txt" 2>&1
     set_rpc https://api.devnet.solana.com wss://api.devnet.solana.com || echo "probe: could not set the public RPC" | tee -a "$EV/rpc.txt" >&2
     step daemon-start-public-rpc 0 probe_start daemon-start-public-rpc
+    wait "$VIEW"
   else
     echo "probe: no owner line found for $OWN_ADDR; the daemon start was NOT checked" | tee -a "$EV/rpc.txt" >&2
     FAILS=$((FAILS + 1)); : > "$EV/.probe-missing"
   fi
 fi
 
-# a failed try that a later try of the same step replaced does not count: its number goes here
-SUPERSEDED=" "
 transient() { case $1 in rpc-busy|rpc-unavailable) return 0 ;; esac; return 1; }
 
 # connect_cell <protocol>: up to 3 tries, only on an RPC refusal or a daemon that did not start, with money none (nothing open)
