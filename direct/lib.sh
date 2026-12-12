@@ -600,10 +600,12 @@ prog_code() {
   printf '%s' "$pc"
 }
 
-# raise_cap_cmd: the exact owner commands that raise the grant cap to ALLOWANCE (default 5 tDVPN more)
+# raise_cap_cmd: the exact owner commands that raise the grant cap by ALLOWANCE (default 5 tDVPN), and at least to the
+# deposit connect.sh wants (ESCROW): a smaller raise would be refused again
 raise_cap_cmd() {
   g=${GRANT:-}
   new=$(( ${LEFT:-0} + ${ALLOWANCE:-5000000} ))
+  [ "$new" -ge "${ESCROW:-0}" ] || new=$ESCROW
   if [ -n "$g" ]; then
     echo "sentinel-dvpn grant update-grant --grant $g --allowance $new && sentinel-dvpn wallet approve-delegate --amount-base-units $new && $CMD"
   else

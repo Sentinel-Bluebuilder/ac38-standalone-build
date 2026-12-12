@@ -436,6 +436,12 @@ for n in $($REAL_DVPN node search --service wireguard --live 2>/dev/null | jq -r
   [ -z "$(frdep NODE="${n%%:*}" MAX_PRICE="$FR_P")" ] || { FR_N=${n%%:*}; break; }
 done
 fr  fundreq-min-node     NODE="$FR_N" MAX_PRICE="$FR_P"
+# a grant with 1 tDVPN left, a deposit of 50, a raise of 2 asked: the next must raise the cap to 50, not to 3
+fx  raise-cap-short      spending-limit NODE="$NODE_OK" MAX_PRICE=500 ESCROW=50000000 ALLOWANCE=2000000 \
+    FX_MATCH='grant show' FX_OUT='{"value":{"allowance":1000000}}' FX_MATCH2='channel search' FX_OUT2='[]' sh direct/connect.sh
+nx=$(printf '%s\n' "$out" | tail -1 | jq -r '.next // empty' 2>/dev/null)
+case $nx in *"--allowance 50000000 "*"--amount-base-units 50000000 "*) PASS=$((PASS + 1)); v=PASS ;; *) FAILN=$((FAILN + 1)); v="FAIL: next=$nx" ;; esac
+printf '%-22s the raised cap covers the deposit | %s\n' raise-cap-covers "$v" | tee -a "$LOG"
 fx  fundreq-max-price-bad usage       MAX_PRICE=abc sh direct/fund-request.sh
 fx  fundreq-search-429   rpc-busy     FX_MATCH='node search' FX_ERR="$E429" sh direct/fund-request.sh   # a failed read is never not-funded
 fx  fundreq-balance-down rpc-unavailable FX_MATCH='wallet balance' FX_ERR='error: dial tcp: connection refused' sh direct/fund-request.sh
