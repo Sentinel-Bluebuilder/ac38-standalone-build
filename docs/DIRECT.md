@@ -205,6 +205,31 @@ persistent, and the service starts with no session. Then run `sudo sentinel-dvpn
 It reports a leftover persisted kill switch if there is one.
 
 
+## Uninstall
+
+**First empty the keys.** Go on only when this answers `"ok":true`; on `close-wait`, run it again after the 2 hours. The
+device key is deleted below, and any SOL still on it would be lost.
+
+```sh
+sh direct/close-all.sh --to <address> --yes
+```
+
+Your owner key stays in `~/.sentinel-dvpn/keys/owner.json`.
+
+**macOS**, from the user that installed it:
+
+```sh
+while sudo launchctl print system/co.sentinel.direct.sentinel-dvpnd.c1 >/dev/null 2>&1; do sudo launchctl bootout system/co.sentinel.direct.sentinel-dvpnd.c1; sleep 2; done
+sudo rm -f /Library/LaunchDaemons/co.sentinel.direct.sentinel-dvpnd.c1.plist
+for f in sentinel-dvpn sentinel-dvpnd jq; do case "$(readlink /usr/local/bin/$f)" in /Library/SentinelDirect/*) sudo rm -f /usr/local/bin/$f ;; esac; done
+sudo rm -rf "/Library/Application Support/sentinel-dvpn/c1"
+sudo rm -rf /Library/SentinelDirect /Library/Logs/SentinelDirect
+rm -rf "${XDG_CACHE_HOME:-$HOME/.cache}/sentinel-direct"
+sudo rmdir "/Library/Application Support/sentinel-dvpn" && sudo dseditgroup -o delete sentinel-dvpn
+```
+
+`Directory not empty` on the last line is normal when the app is installed: the folder and the group are then still in use.
+
 ## Reference
 
 [DIRECT-REFERENCE.md](DIRECT-REFERENCE.md): the output contract, every raw command step by step, the

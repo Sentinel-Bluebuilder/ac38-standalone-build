@@ -122,6 +122,10 @@ $node = Get-Command node -CommandType Application -ErrorAction SilentlyContinue 
 $nodeExe = if ($node) { $node.Source } else { 'node-not-found.exe' }   # no Node: the step fails and says so
 Invoke-StaticStep mcp 0 @('direct\windows\ci\mcp-check.mjs', "`"$EV`"") $nodeExe
 
+# --- 7. last, because it removes the install: the documented uninstall commands, then a plain install.ps1 from direct\RELEASE ---
+if ($env:GET_RELEASE) { Invoke-StaticStep uninstall 0 @('-File', 'direct\windows\ci\uninstall-check.ps1') }
+else { $script:ROWS += '| - | uninstall | - | - | NOT RUN | needs GET_RELEASE |' }
+
 # --- summary ---
 $md = @('| # | step | rc | want | result | last line |', '|---|---|---|---|---|---|') + $script:ROWS
 [System.IO.File]::WriteAllText((Join-Path $EV 'RESULT.md'), (($md -join "`n") + "`n"), $utf8)

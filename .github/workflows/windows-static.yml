@@ -1,7 +1,8 @@
 # direct/windows/ci/windows-static.yml: the Windows standalone static proof
 # Installed as .github/workflows/windows-static.yml in the run repo, next to the whole direct/ tree and docs/DIRECT-REFERENCE.md.
 # No secret, no money: parse + ASCII of every .ps1, soltx RFC 8032 test 1, install.ps1 from the bundle, the daemon's
-# doctor rows for all 6 protocols, faults.ps1 (every send blocked by its shims), the MCP server's previews over stdio.
+# doctor rows for all 6 protocols, faults.ps1 (every send blocked by its shims), the MCP server's previews over stdio,
+# the documented uninstall, then get.ps1 for get_release and a plain install.ps1.
 # Job mcp-unit (Linux): the MCP server's unit tests, with a fake spawn.
 # The bundle comes from EITHER a workflow artifact of this repo (bundle_run_id + bundle_artifact) OR a release
 # directory URL (bundle_url: SHA256SUMS + standalone-windows-amd64.zip).
@@ -19,6 +20,9 @@ on:
       bundle_artifact:
         description: 'artifact name of the unpacked bundle'
         default: 'standalone-windows-amd64'
+      get_release:
+        description: 'release dir that get.ps1 installs in the uninstall step (empty: the step does not run)'
+        default: 'https://github.com/Sentinel-Bluebuilder/ac38-standalone-build/releases/download/direct-v2-test3'
 
 permissions:
   contents: read
@@ -60,6 +64,7 @@ jobs:
       - name: static
         env:
           BUNDLE_URL: ${{ inputs.bundle_url }}
+          GET_RELEASE: ${{ inputs.get_release }}
         run: |
           if (-not $env:BUNDLE_URL) { $env:BUNDLE_DIR = Join-Path $env:RUNNER_TEMP 'bundle'; Remove-Item Env:\BUNDLE_URL -ErrorAction Ignore }
           & "$PSHOME\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File direct\windows\ci\static.ps1
