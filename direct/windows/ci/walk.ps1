@@ -9,7 +9,7 @@
 #   $env:ESCROW=<base units per session> (default 5000000 = 5 tDVPN; faults gets the same, explicitly)  $env:FAULTS=1 (default) runs direct\faults.ps1 after the run; CLOSE_WAIT_MAX=9000 s for the 2 h close grace
 #
 # Order (the same as direct/macos/ci/walk.sh):
-#   install -> fund-request -> fund-device
+#   install -> fund-device -> fund-request (stops the sessions if the wallet cannot pay them all)
 #   -> full walk on the first protocol (connect, status, disconnect)
 #   -> connect + disconnect on each other protocol
 #   -> faults.ps1
@@ -175,14 +175,16 @@ if ($script:RC -eq 0 -and $env:RPC_URL) {
 
 if ($script:RC -eq 0) {
   # --- 2. money ---
-  # enough for every deposit of this run, or none is opened: one ESCROW per protocol, and one for the MCP session
-  $need = [long]$ESCROW * ($PROTOCOLS.Count + $(if ($env:MCP -ne '0') { 1 } else { 0 }))
+  Invoke-WalkStep fund-device $true fund-device @('--sol', '0.03', '--yes')
+  # after fund-device: fund-request wants SOL on both keys.
+  # enough for every deposit of this run, or none is opened: one ESCROW per protocol, one for the MCP
+  # session, and one the funded faults cases must find in the wallet (they spend only fees)
+  $need = [long]$ESCROW * ($PROTOCOLS.Count + $(if ($env:MCP -ne '0') { 1 } else { 0 }) + $(if ($FAULTS -eq '1') { 1 } else { 0 }))
   Invoke-WalkStep fund-request $false fund-request @() @{ MIN_DVPN = $need; WANT_DVPN = $need; ESCROW = $ESCROW }
   if ((Get-Field $script:LAST 'code') -eq 'not-funded') {
     Add-Ev 'walk-errors.txt' "the wallet cannot pay the $need base units this run needs: no session, no faults, only close-all"
     $PROTOCOLS = @(); $FAULTS = '0'; $env:MCP = '0'
   }
-  Invoke-WalkStep fund-device $true fund-device @('--sol', '0.03', '--yes')
 
   # --- 3. the proof run: the first protocol in full, then connect + disconnect for the rest ---
   $first = $true

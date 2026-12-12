@@ -346,6 +346,9 @@ plat_sha256_check() {
 # plat_group_add USER: the socket group (created if missing) and USER in it. Root.
 plat_group_add() {
   dscl . -read /Groups/sentinel-dvpn >/dev/null 2>&1 || dseditgroup -o create sentinel-dvpn || return 1
-  dseditgroup -o edit -a "$1" -t user sentinel-dvpn
+  dseditgroup -o edit -a "$1" -t user sentinel-dvpn || return 1
+  # macOS keeps the user's old group list for about 2 minutes: until then the user cannot enter the instance folder and
+  # a running daemon looks absent (measured: 120 s). Flush that cache, so the first connect after an install works.
+  dsmemberutil flushcache >&2 || echo "dsmemberutil flushcache failed: $1 may need 2 minutes before the daemon socket is visible" >&2
 }
 plat_group_add_cmd() { printf 'sudo dseditgroup -o edit -a %s -t user sentinel-dvpn' "$1"; }

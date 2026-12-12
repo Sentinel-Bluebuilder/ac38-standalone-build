@@ -297,12 +297,13 @@ root, with no command line built for a shell. Inputs travel as the scripts' own 
 arguments. The script's last JSON line and its exit code come back unchanged, as `result` and
 `exitCode`. `structuredContent.backend` is `"direct"`, and `command` holds the script lines.
 
-**Status: unit-tested, not yet proven live.** `node --test mcp/server.test.js` passed on the Linux
-test VM (Ubuntu 24.04, Node 22.12.0, 2026-12-11): 43 pass, 0 fail, 1 skipped (it needs the app's source),
-including the 7 direct-backend cases (backend choice, the refusals, the env-only inputs, `vpn_down`'s
-order, `vpn_agent_status`'s fall-through). One live `vpn_up` /
-`vpn_down` through this backend on that VM is still to come; until then, treat this section as the plan.
-The Windows part and the operator's limits below were written after that run and have not run yet.
+**Status: unit-tested; no paid session through it yet.** 2026-12-12, GitHub Actions run 48982702204:
+
+- `node --test mcp/server.test.js` on Linux: 51 pass, 0 fail, 1 skipped (it needs the app's source).
+- The real server over stdio on Windows (windows-2022, administrator): previews and refusals only, nothing
+  paid. `vpn_up`'s preview, `vpn_nodes`, and the operator's `MAX_PRICE` and `ESCROW` worked, 7 of 7 checks.
+
+Still to come: a live `vpn_up` / `vpn_agent_status` / `vpn_down`, on Windows and on Linux.
 
 Which backend answers, checked in this order on every call:
 
