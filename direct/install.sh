@@ -11,6 +11,8 @@
 #        BUNDLE_DIR=<dir>  an unpacked bundle you already have (bin/, v2ray/, xray/, hysteria2/, SHA256SUMS)
 #        BUNDLE_URL=<url>  the standalone release: SHA256SUMS + standalone-<os>-<arch>.tar.gz
 #                          BUNDLE_SUMS_SHA256=<hex>: refuse a SHA256SUMS with any other SHA-256 (get.sh sets it)
+#        neither, but direct/RELEASE is there (get.sh wrote it: line 1 the release URL, line 2 the SHA-256 of its
+#                          SHA256SUMS): that same release, so a plain rerun repairs what get.sh installed
 #        neither           the direct-v1 release (sentinel-dvpnd + sentinel-dvpn, direct/SHA256SUMS) plus V2Ray,
 #                          Xray and Hysteria2 from their publishers, pinned by version + SHA-256 as the Linux app
 #                          (the Linux app's build/deps.lock.json); BUILD=1 builds the two Sentinel binaries with direct/build.sh
@@ -91,6 +93,20 @@ case $(uname -m) in
 esac
 case $(uname -s) in Darwin) OSN=darwin ;; *) OSN=linux ;; esac
 need curl
+
+# direct/RELEASE: the release these scripts came with. A rerun without BUNDLE_URL / BUNDLE_DIR / BUILD=1 uses it: the
+# direct-v1 fallback below would put other (public-source) binaries over the installed ones, and macOS has no fallback
+RELEASE_FILE=${RELEASE_FILE:-$HERE/RELEASE}
+if [ -z "$BUNDLE_URL$BUNDLE_DIR" ] && [ "${BUILD:-0}" != 1 ] && [ -e "$RELEASE_FILE" ]; then
+  RF_URL=$(sed -n 1p "$RELEASE_FILE") || RF_URL=""
+  RF_SUM=$(sed -n 2p "$RELEASE_FILE") || RF_SUM=""
+  RF_N=$(awk 'END { print NR }' "$RELEASE_FILE") || RF_N=0
+  if [ "$RF_N" != 2 ] || ! printf '%s\n' "$RF_URL" | grep -Eq '^https://[A-Za-z0-9._~:/%-]+$' || ! printf '%s\n' "$RF_SUM" | grep -Eq '^[0-9a-f]{64}$'; then
+    fail "$E_USAGE" usage "$RELEASE_FILE is damaged (line 1 must be the release URL, line 2 a SHA-256); nothing installed. Run get.sh again, or set BUNDLE_URL=" "cat '$RELEASE_FILE'" none
+  fi
+  BUNDLE_URL=$RF_URL; BUNDLE_SUMS_SHA256=$RF_SUM
+  echo "using the release these scripts came with: $BUNDLE_URL" >&2
+fi
 
 # ─── 2. bundle: every file checked against its SHA-256 before anything is installed ───
 TMP=$(mktemp -d)

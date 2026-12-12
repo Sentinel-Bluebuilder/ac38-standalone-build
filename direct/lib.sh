@@ -330,7 +330,9 @@ plat_tunnel_up() { ip -br link 2>/dev/null | awk -v t="dvpn-$INSTANCE" '$1==t{f=
 plat_tunnel_name() { printf 'interface dvpn-%s' "$INSTANCE"; }
 plat_svc_installed() { [ -f /etc/systemd/system/sentinel-dvpnd@.service ] || systemctl cat "sentinel-dvpnd@$INSTANCE" >/dev/null 2>&1; }
 plat_svc_stop() { run sudo systemctl stop "sentinel-dvpnd@$INSTANCE.socket" "sentinel-dvpnd@$INSTANCE.service"; }   # the socket too: it would start the daemon again
-plat_svc_restart() { run sudo sentinel-dvpnd service restart --instance "$INSTANCE"; }
+# stop + start, not "service restart": that leaves the socket unit alone, and direct-v1's socket has another path. After
+# an upgrade the new daemon would get no socket from systemd and fail on "mkdir /run/sentinel-dvpn: read-only file system".
+plat_svc_restart() { plat_svc_stop && run sudo sentinel-dvpnd service start --instance "$INSTANCE"; }
 plat_bin_dir() { printf '/usr/local/bin'; }
 plat_install_bin() { run install -m 0755 "$1" "/usr/local/bin/$2"; }   # plat_install_bin <src> <name>; root
 plat_link_cli() { return 0; }    # Linux: the binaries are in /usr/local/bin already
@@ -667,6 +669,9 @@ delegate_left() {
   done
   echo "could not read the program's approval on $1 from $NODE_RPC: $(printf '%s' "${dl_r:-(no reply)}" | tr '\n' ' ' | cut -c1-200)" >&2
 }
+
+# ssh_login_open: is anyone logged in to this box over SSH? (sshd's own process titles; the listener does not count)
+ssh_login_open() { ps -axo args= 2>/dev/null | grep -Eq '^(sshd|sshd-session): [^ /]+(@| \[priv\])'; }
 
 # own_open_channel: from a `channel search` reply on stdin, the first open channel this device signs vouchers for
 own_open_channel() { jq -r --arg d "$DEVICE" '[.[]? | select(.value.status == 0 and .value.voucher_signer == $d)][0].address // empty'; }

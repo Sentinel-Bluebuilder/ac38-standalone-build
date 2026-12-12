@@ -135,6 +135,17 @@ if [ -n "$GRANT" ] && [ -z "$CHANNEL" ]; then
   elif [ "$DELEG" -lt "$ESCROW" ]; then APPROVE=$LEFT; fi
 fi
 
+# The tunnel takes the default route. The SSH client this run was started from keeps its own route (step 3); warn when
+# there is none to keep although somebody is logged in over SSH, or when it cannot be kept (the route is IPv4 only)
+SSH_IP=$(printf '%s' "${SSH_CONNECTION:-${SSH_CLIENT:-}}" | awk '{ print $1 }'); SSH_IP=${SSH_IP#::ffff:}
+SSH_WARN=""
+case $SSH_IP in
+  *:*) SSH_WARN="your SSH client $SSH_IP uses IPv6 and gets no route of its own: this SSH session may hang once connected"; SSH_IP="" ;;
+  '') ! ssh_login_open || SSH_WARN="somebody is logged in over SSH, but this run was not started from that session (no SSH_CONNECTION), so it gets no route of its own: it may hang once connected" ;;
+esac
+case $PROTOCOL in v2ray|xray) SSH_WARN="" ;; esac   # a local proxy: the default route stays
+[ -z "$SSH_WARN" ] || echo "warning: $SSH_WARN" >&2
+
 WHAT=""
 if [ -n "$APPROVE" ]; then
   WHAT="approve delegate $APPROVE base units ($(tdvpn "$APPROVE") tDVPN = what grant $GRANT has left; the wallet's approval now covers $(tdvpn "$DELEG"), too little for this deposit); "
@@ -161,6 +172,7 @@ else
   fee_tx 1   # the daemon's channel open, signed and paid by the device
   FEE_NOTE="the node is paid only what it redeems from the escrow; the rest comes back through refund.sh"
 fi
+[ -z "$SSH_WARN" ] || WHAT="$WHAT. WARNING: $SSH_WARN"
 confirm "$WHAT" "$SELF"
 
 # ─── 1. grant + delegate ───
@@ -185,7 +197,7 @@ plat_default_route
 [ -n "$GW" ] && [ -n "$DEV" ] || fail "$E_OTHER" route-failed "no default route (gateway '$GW', device '$DEV'): the node route cannot be added" "$(plat_route_show_cmd)" none
 step "$E_OTHER" route-failed "mkdir -p $(dirname "$ROUTES")" none mkdir -p "$(dirname "$ROUTES")"
 : > "$ROUTES"
-for ip in "$NODE_IP" $(echo "${SSH_CONNECTION:-}" | awk '{print $1}'); do
+for ip in "$NODE_IP" $SSH_IP; do
   RT_ERR=$(mktemp)
   if ! plat_route_add "$ip" 2>"$RT_ERR"; then
     cat "$RT_ERR" >&2; RT_MSG=$(squash "$(tail -3 "$RT_ERR")"); rm -f "$RT_ERR"

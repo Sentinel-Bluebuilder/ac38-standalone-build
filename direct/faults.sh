@@ -183,6 +183,12 @@ for a in "$@"; do
 done
 exec /usr/bin/curl "$@"
 EOF
+REAL_PS=$(command -v ps)
+cat > "$FX/bin/ps" <<EOF
+#!/bin/sh
+[ -z "\${FX_PS:-}" ] || { printf '%s\n' "\$FX_PS"; exit 0; }
+exec $REAL_PS "\$@"
+EOF
 cat > "$FX/bin/uname" <<'EOF'
 #!/bin/sh
 [ "${1:-}" = -m ] && [ -n "${FX_ARCH:-}" ] && { echo "$FX_ARCH"; exit 0; }
@@ -600,6 +606,12 @@ pv  channel-other-device '(.payees | any(.role == "deposit" and .payer == "owner
     NODE="$NODE_OK" MAX_PRICE=500 FX_MATCH='channel search' FX_OUT='[{"address":"FaultsOldChannel","value":{"status":0,"voucher_signer":"FaultsOldDevice"}}]' sh direct/connect.sh
 pv  channel-own-second   '.payees == [] and (.what | contains("spend from open channel FaultsOwnChannel"))' \
     NODE="$NODE_OK" MAX_PRICE=500 FX_MATCH='channel search' FX_OUT="[{\"address\":\"FaultsOldChannel\",\"value\":{\"status\":0,\"voucher_signer\":\"FaultsOldDevice\"}},{\"address\":\"FaultsOwnChannel\",\"value\":{\"status\":0,\"voucher_signer\":\"$DEV_ADDR\"}}]" sh direct/connect.sh
+# SSH: warn when a login over SSH would get no route of its own, or only an IPv6 one; an IPv6 client is no route failure
+pv  ssh-not-from-session '.what | contains("WARNING: somebody is logged in over SSH")' SSH_CONNECTION= SSH_CLIENT= FX_PS='sshd: someone@pts/0' sh direct/connect.sh
+pv  ssh-listener-only    '.what | contains("WARNING") | not' SSH_CONNECTION= SSH_CLIENT= FX_PS='sshd: /usr/sbin/sshd -D [listener] 0 of 10-100 startups' sh direct/connect.sh
+pv  ssh-known-client     '.what | contains("WARNING") | not' SSH_CONNECTION='203.0.113.7 5000 203.0.113.2 22' FX_PS='sshd: someone@pts/0' sh direct/connect.sh
+pv  ssh-ipv6-client      '.what | contains("uses IPv6")' SSH_CONNECTION='2001:db8::9 5000 2001:db8::1 22' sh direct/connect.sh
+fx  ssh-ipv6-start       unknown      SSH_CONNECTION='2001:db8::9 5000 2001:db8::1 22' FX_START_ERR='error: something nobody has seen' sh direct/connect.sh --yes
 pv  grant-cap-default '(.payees | map(select(.role == "deposit"))[0].baseUnits) as $e | (if $e == null then (.what | test("open grant cap [0-9]+ \\+ delegate [0-9]+ base units")) else (.what | contains("open grant cap \($e * 10) + delegate \($e * 10) base units")) end) and (.payees | any(.role == "rent" and .lamports == 1671320))' \
     FX_MATCH='grant search' FX_OUT='[]' sh direct/connect.sh
 pv  payees-fund-dev  '.payees == [.payees[0]] and .payees[0].role == "transfer" and .payees[0].payer == "owner" and .payees[0].lamports == 1000000 and .feeLamports == 5000 and .rentLamports == 0'     sh direct/fund-device.sh --sol 0.001
@@ -738,13 +750,39 @@ BSUM=$(cd "$FX/brel" && fx_sha256 SHA256SUMS | cut -d' ' -f1)
 kf  bundle-pin-mismatch  checksum-mismatch BUNDLE_DIR= BUNDLE_URL="file://$FX/brel" BUNDLE_SUMS_SHA256="$(printf '%064d' 0)"
 kf  bundle-pin-empty     checksum-mismatch BUNDLE_DIR= BUNDLE_URL="file://$FX/brel" BUNDLE_SUMS_SHA256=
 kf  bundle-pin-right     download-failed   BUNDLE_DIR= BUNDLE_URL="file://$FX/brel" BUNDLE_SUMS_SHA256="$BSUM"
-rm -rf "$FX/bdl" "$FX/brel"
+# direct/RELEASE (get.sh writes it): a plain rerun uses that release and its pin, never the direct-v1 fallback
+printf 'https://127.0.0.1:9/direct-v2\n%064d\n' 7 > "$FX/RELEASE"
+kf  release-file-used    download-failed   BUNDLE_DIR= RELEASE_FILE="$FX/RELEASE"
+nx=$(printf '%s\n' "$out" | tail -1 | jq -r '.next // empty' 2>/dev/null)
+case $nx in *"BUNDLE_URL=https://127.0.0.1:9/direct-v2 BUNDLE_SUMS_SHA256=$(printf '%064d' 7) sh direct/install.sh"*) PASS=$((PASS + 1)); v=PASS ;; *) FAILN=$((FAILN + 1)); v="FAIL: next=$nx" ;; esac
+printf '%-22s the retry keeps the URL and the pin | %s\n' release-file-next "$v" | tee -a "$LOG"
+kf  release-file-override checksum-mismatch BUNDLE_DIR= RELEASE_FILE="$FX/RELEASE" BUNDLE_URL="file://$FX/brel" BUNDLE_SUMS_SHA256="$(printf '%064d' 0)"
+printf 'https://127.0.0.1:9/direct-v2\n' > "$FX/RELEASE"
+kf  release-file-one-line usage            BUNDLE_DIR= RELEASE_FILE="$FX/RELEASE"
+printf 'https://127.0.0.1:9/direct-v2\n%064d\nmore\n' 7 > "$FX/RELEASE"
+kf  release-file-3-lines usage             BUNDLE_DIR= RELEASE_FILE="$FX/RELEASE"
+printf 'http://127.0.0.1:9/x; id\n%064d\n' 7 > "$FX/RELEASE"
+kf  release-file-bad-url usage             BUNDLE_DIR= RELEASE_FILE="$FX/RELEASE"
+rm -rf "$FX/bdl" "$FX/brel" "$FX/RELEASE"
 kf  keyfile-mode-644     key-unsafe    KEYFILE="$FX/k-644.json"
 kf  keyfile-not-a-key    usage         KEYFILE="$FX/k-bad.json"
 kf  keyfile-install-none keyfile-missing KEYFILE="$FX/k-none.json"
 kf  keyfile-owner-differs wrong-account KEYFILE="$FX/k-same.json" OWNER="$NO_TA"
 kf  keyfile-other-key    wrong-account KEYFILE="$FX/k-other.json"
-ok_case keyfile-same     0 'already holds' /usr/bin/sudo env ${BUNDLE_DIR:+"BUNDLE_DIR=$BUNDLE_DIR"} KEYFILE="$FX/k-same.json" sh direct/install.sh
+# keyfile-same is a whole, real install. Without a bundle it would put the direct-v1 daemon over the one installed here
+# (it did, on 2026-12-12, in the middle of a walk): on Linux it reinstalls the installed files, as a bundle of their own.
+SAME_DIR=${BUNDLE_DIR:-}; SAME_SKIP=${SKIP_PROTOCOLS:-}
+if [ -z "$SAME_DIR" ] && [ "$(/usr/bin/uname -s)" = Linux ]; then
+  SAME_DIR=$FX/same; mkdir -p "$SAME_DIR/bin"; cp /usr/local/bin/sentinel-dvpnd /usr/local/bin/sentinel-dvpn "$SAME_DIR/bin/"
+  for p in v2ray xray hysteria2; do
+    if [ -d "/usr/local/lib/sentinel-direct/$p" ]; then cp -R "/usr/local/lib/sentinel-direct/$p" "$SAME_DIR/$p"; else SAME_SKIP="$SAME_SKIP $p"; fi
+  done
+  ( cd "$SAME_DIR" && find . -type f ! -name SHA256SUMS | sed 's#^\./##' | while read -r f; do fx_sha256 "$f"; done > SHA256SUMS )
+fi
+DVPND=$(command -v sentinel-dvpnd); DVPND_SUM=$(fx_sha256 "$DVPND" | cut -d' ' -f1)
+ok_case keyfile-same     0 'already holds' /usr/bin/sudo env ${SAME_DIR:+"BUNDLE_DIR=$SAME_DIR"} ${SAME_SKIP:+"SKIP_PROTOCOLS=$SAME_SKIP"} KEYFILE="$FX/k-same.json" sh direct/install.sh
+if [ "$(fx_sha256 "$DVPND" | cut -d' ' -f1)" = "$DVPND_SUM" ]; then PASS=$((PASS + 1)); v=PASS; else FAILN=$((FAILN + 1)); v="FAIL: $DVPND was $DVPND_SUM and is now another file: reinstall your bundle"; fi
+printf '%-22s the installed daemon is still the same file | %s\n' daemon-unchanged "$v" | tee -a "$LOG"
 fx_shred "$FX"/k-*.json
 i=0; while [ $i -lt 30 ] && [ ! -S "$SOCK" ]; do sleep 1; i=$((i + 1)); done
 

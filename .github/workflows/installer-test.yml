@@ -44,6 +44,14 @@ jobs:
           set +e; curl -fsSL "$REL/get.sh" | sh > ../install2.out; rc=${PIPESTATUS[1]}; set -e
           tail -1 ../install2.out; echo "exit $rc"; [ "$rc" = 0 ]; [ ! -e agentic-privacy/direct/stale.txt ]
           [ -f agentic-privacy/mcp/server.js ] && node --check agentic-privacy/mcp/server.js && echo 'mcp server shipped'
+      - name: a plain install keeps this release's daemon
+        shell: bash
+        run: |
+          cd "$HOME/t/agentic-privacy"
+          D=/usr/local/bin/sentinel-dvpnd; [ "$(uname -s)" = Linux ] || D=/Library/SentinelDirect/bin/sentinel-dvpnd
+          h() { sudo cat "$D" | openssl dgst -sha256 | sed 's/.* //'; }
+          before=$(h); sudo sh direct/install.sh > ../../install3.out; tail -1 ../../install3.out | jq -e .ok
+          echo "daemon before $before after $(h)"; [ "$before" = "$(h)" ]
   windows:
     runs-on: windows-2022
     timeout-minutes: 25
