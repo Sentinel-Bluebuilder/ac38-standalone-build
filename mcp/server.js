@@ -14,8 +14,8 @@
 //           then refund) from the repository root and returns the script's last JSON line and exit code untouched
 //           (direct/schema/, docs/DIRECT.md). On Windows this server must run as administrator, like the scripts.
 //           Inputs travel as the scripts' own env vars (PROTOCOL, NODE, UNITS, MAX_PRICE), never as argv.
-//           MAX_PRICE and ESCROW set in this server's own environment are the operator's limits: max_price may ask
-//           for less, never for more, and ESCROW is the size of each deposit. No tool can change them.
+//           MAX_PRICE, UNITS and ESCROW set in this server's own environment are the operator's limits: max_price and
+//           units may ask for less, never for more, and ESCROW is the size of each deposit. No tool can raise them.
 //   AGENTIC_PRIVACY_BACKEND=cli|direct forces one.
 //
 // Environment (passed through to the CLI / scripts unchanged): DVPN_KEYFILE, DVPN_DATA_DIR, INSTANCE, RPC_URL, …
@@ -356,9 +356,9 @@ export const runCli = (argv, { timeoutMs = CLI_TIMEOUT_MS.default, env = process
 export const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const DIRECT_DIR = join(REPO_ROOT, 'direct');
 // Inputs the scripts read from env. Cleared from the inherited env first, so only what this call sets reaches them.
-const DIRECT_VARS = ['PROTOCOL', 'NODE', 'UNITS', 'YES'];
+const DIRECT_VARS = ['PROTOCOL', 'NODE', 'YES'];
 // The operator's limits: kept from the server's own env (empty = not set).
-const LIMIT_VARS = ['MAX_PRICE', 'ESCROW'];
+const LIMIT_VARS = ['MAX_PRICE', 'ESCROW', 'UNITS'];
 
 // Windows environment names ignore case, but a plain object copy of process.env does not.
 const envKeys = (env, name, platform) => Object.keys(env).filter((k) => (platform === 'win32' ? k.toUpperCase() === name.toUpperCase() : k === name));
@@ -382,9 +382,12 @@ export const limitProblem = (name, input, env, platform = process.platform) => {
   if (name !== 'vpn_up' && name !== 'vpn_connect') return null;
   const price = envValue(env, 'MAX_PRICE', platform);
   const escrow = envValue(env, 'ESCROW', platform);
+  const units = envValue(env, 'UNITS', platform);
   // a limit nobody can read must stop the call: passing max_price instead would drop the operator's limit
   if (price && (!/^(\d+(\.\d{1,6})?|\.\d{1,6})$/.test(price) || baseUnits(price) === 0n)) return `MAX_PRICE="${price.slice(0, 40)}" in this server's environment is not a tDVPN price above 0; the operator must fix or remove it`;
   if (escrow && !/^[1-9]\d*$/.test(escrow)) return `ESCROW="${escrow.slice(0, 40)}" in this server's environment is not a whole number of base units above 0; the operator must fix or remove it`;
+  if (units && !/^[1-9]\d{0,8}$/.test(units)) return `UNITS="${units.slice(0, 40)}" in this server's environment is not a whole number of GB above 0; the operator must fix or remove it`;
+  if (units && input.units !== undefined && input.units > Number(units)) return `units ${input.units} is above the operator's limit of ${units} GB per deposit (UNITS in this server's environment); pass ${units} or less, or leave units out`;
   if (price && input.max_price && baseUnits(input.max_price) > baseUnits(price)) return `max_price ${input.max_price} is above the operator's limit of ${price} tDVPN per GB (MAX_PRICE in this server's environment); pass ${price} or less, or leave max_price out`;
   return null;
 };

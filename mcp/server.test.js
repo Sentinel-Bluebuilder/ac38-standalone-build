@@ -847,12 +847,19 @@ test("direct: the operator's MAX_PRICE is the upper limit and ESCROW the deposit
       const { r, calls } = await run('vpn_up', { max_price: max, yes: true });
       assert.equal(r.isError, true, max); assert.equal(calls.length, 0); assert.match(r.content[0].text, /operator's limit of 5 tDVPN/);
     }
+    // UNITS: the default and the most a tool may ask for, on both paying tools
+    const uenv = { ...env, UNITS: '3' };
+    for (const [tool, input, want] of [['vpn_up', {}, '3'], ['vpn_up', { units: 2 }, '2'], ['vpn_connect', { node: NODE, units: 3 }, '3'], ['vpn_connect', { node: NODE, units: 4 }, null], ['vpn_up', { units: 10 }, null]]) {
+      const { r, calls } = await run(tool, input, uenv);
+      assert.equal(r.isError, want === null, `${tool} ${JSON.stringify(input)}`);
+      if (want === null) { assert.equal(calls.length, 0); assert.match(r.content[0].text, /operator's limit of 3 GB/); } else assert.equal(calls[0].opts.env.UNITS, want);
+    }
     const c = await run('vpn_connect', { node: NODE });
     assert.equal(c.calls[0].opts.env.MAX_PRICE, '5');   // a chosen node is held to the limit too
     const w = await run('vpn_wallet', {});
     assert.equal(w.calls[0].opts.env.ESCROW, '5000000');   // fund-request counts with the same deposit
     // a limit that cannot be read stops the call, even when the tool names a price of its own
-    for (const bad of [{ MAX_PRICE: 'abc' }, { MAX_PRICE: '0' }, { MAX_PRICE: '1e3' }, { ESCROW: '-1' }, { ESCROW: '5.5' }]) {
+    for (const bad of [{ MAX_PRICE: 'abc' }, { MAX_PRICE: '0' }, { MAX_PRICE: '1e3' }, { ESCROW: '-1' }, { ESCROW: '5.5' }, { UNITS: '0' }, { UNITS: 'x' }]) {
       const b = await run('vpn_up', { max_price: '1', yes: true }, { ...(platform === 'win32' ? WINENV : NOCLI), ...bad });
       assert.equal(b.r.isError, true, JSON.stringify(bad)); assert.equal(b.calls.length, 0); assert.match(b.r.content[0].text, /operator must fix/);
     }

@@ -290,9 +290,10 @@ once from an elevated shell, then retry.
 
 ### Without the app: the standalone scripts (direct backend)
 
-When no `devnet-dvpn` is installed, on Linux or macOS, the same nine tools run this repository's
-standalone scripts instead (`direct/*.sh`, `docs/DIRECT.md`): one script per tool, started with `sh`
-from the repository root, with no shell in between. Inputs travel as the scripts' own env vars, never as
+When no `devnet-dvpn` is installed, the same nine tools run this repository's standalone scripts instead:
+`direct/*.sh` on Linux and macOS, started with `sh` (`docs/DIRECT.md`), and `direct\*.ps1` on Windows,
+started with Windows PowerShell (`docs/STANDALONE-WINDOWS.md`). One script per tool, from the repository
+root, with no command line built for a shell. Inputs travel as the scripts' own env vars, never as
 arguments. The script's last JSON line and its exit code come back unchanged, as `result` and
 `exitCode`. `structuredContent.backend` is `"direct"`, and `command` holds the script lines.
 
@@ -301,16 +302,33 @@ test VM (Ubuntu 24.04, Node 22.12.0, 2026-12-11): 43 pass, 0 fail, 1 skipped (it
 including the 7 direct-backend cases (backend choice, the refusals, the env-only inputs, `vpn_down`'s
 order, `vpn_agent_status`'s fall-through). One live `vpn_up` /
 `vpn_down` through this backend on that VM is still to come; until then, treat this section as the plan.
+The Windows part and the operator's limits below were written after that run and have not run yet.
 
 Which backend answers, checked in this order on every call:
 
 1. `AGENTIC_PRIVACY_BACKEND=cli` or `=direct` in the server's env: that one, always.
 2. A `devnet-dvpn` the server can find (section 2's rules: `DEVNET_DVPN_BIN`, `PATH`, the app's install
    folder): the app's CLI. A broken one still wins, so you see its error instead of a quiet switch.
-3. On Linux or macOS, `direct/connect.sh` next to this server (`mcp/../direct/`): the scripts.
-4. Otherwise: the "CLI not found" failure of section 2. On Windows the server never picks the
-   scripts by itself, because the Windows kit is `direct\*.ps1` (`docs/STANDALONE-WINDOWS.md`) and this
-   backend runs `sh`.
+3. `direct/connect.sh` next to this server (`mcp/../direct/`), or on Windows `direct\connect.ps1`: the scripts.
+4. Otherwise: the "CLI not found" failure of section 2.
+
+On Windows, start the MCP client as administrator: the scripts need it, and the server runs them with its
+own rights. Without it, `vpn_up` fails with `needs-root` and nothing is paid.
+
+**The operator's limits.** Set these in the server's own environment (the `env` block of the client's
+configuration). A tool can stay below them, never go above, and a call that asks for more is refused
+before anything runs.
+
+| Variable | What it limits | When a tool asks for more |
+|---|---|---|
+| `MAX_PRICE` | the price in tDVPN per GB; also the default | `max_price` above it is refused |
+| `UNITS` | the GB one deposit buys; also the default | `units` above it is refused |
+| `ESCROW` | the exact size of each deposit, in base units (1 tDVPN = 1000000) | no tool input changes it |
+
+`MAX_PRICE` alone does not cap the deposit, because a deposit is price x `units`: set `ESCROW` or `UNITS`
+too. A value the server cannot read stops `vpn_up` and `vpn_connect`; `vpn_down` and `vpn_settle` still
+work, so a refund is never blocked. These limits apply to the standalone scripts only: with the app
+installed, the spending limit is the app's own.
 
 **Consent is the same rule as with the app.** A tool that spends or signs (`vpn_up`, `vpn_connect`,
 `vpn_down`, `vpn_settle`) passes `--yes` to the script only when the call has `"yes": true`. Without
@@ -329,12 +347,15 @@ returns that preview. The scripts apply the same rule themselves, so the server 
 | `vpn_down` | `yes: true`: `sh direct/disconnect.sh`, then `sh direct/refund.sh --yes`, and only if the disconnect worked. Without `yes`: only the `refund.sh` preview. A preview never ends the session |
 | `vpn_agent_status` | `sh direct/status.sh`. When nothing is connected, or the daemon is not running yet (it starts at the first connect), `sh direct/fund-request.sh` answers instead: balances and the next step |
 
+On Windows the same plans run the `.ps1` script of the same name, as
+`powershell -NoProfile -ExecutionPolicy Bypass -File direct\<script>.ps1 [--yes]`.
+
 The scripts pay per GB only, have no country filter and no plans, and never raise the spending
 limit by themselves. So `country`, `plan`, `basis: "per_hour"`, `raise_limit` and
 `vpn_settle {channel}` are refused before anything runs, and the refusal says why. `max_price`
 needs no `basis` here, because it is always per GB. A failure lifts the scripts' `moneyNote` with
 the other fields. First-time setup is `sudo sh direct/install.sh`, then `sh direct/fund-request.sh`
-(`docs/DIRECT.md`); the server does not run them.
+(`docs/DIRECT.md`), or on Windows `install.ps1` and `fund-request.ps1`; the server does not run the installer.
 
 ## 6. Not covered by this server
 

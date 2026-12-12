@@ -209,7 +209,22 @@ function Invoke-Step([int]$x, [string]$code, [string]$next, [string]$money, [str
     Fail $x $code "$(Format-Cmd $exe $argv) failed (exit $($r.code)): $(Get-Squash $tail)" $next $money
   }
 }
-function Test-RpcBusy([string]$t) { return ($t -match '429|Too Many Requests|too many requests|rate limit') }
+# 429 only as a number of its own ("Code: (int) 429", "status 429"), not inside an amount, an address or a signature.
+# "indeterminate": the transaction was sent and its fate is not known, so it is never a retry, whatever else it says.
+function Test-RpcBusy([string]$t) {
+  if ($t -cmatch '[Ii]ndeterminate') { return $false }
+  return ($t -cmatch 'Too Many Requests|too many requests|Too many requests|rate limit|(^|[^0-9A-Za-z.])429([^0-9A-Za-z]|$)')
+}
+# Get-ProgCode <error text>: the program's error number as text, from the forms the RPC and the tools print:
+# "Error Number: N", "custom program error: 0xHEX", {"Custom":N} (also as Go prints it: "Custom": (json.Number) (len=4) "N"),
+# and the SDK's own "Name (N): message". Else ''.
+function Get-ProgCode([string]$t) {
+  if ($t -cmatch '(?s).*Error Number: ?([0-9]+)') { return $Matches[1] }
+  if ($t -cmatch '(?s).*(?:^|[^A-Za-z])[A-Z][A-Za-z]+ \(([0-9]{4,5})\): ') { return $Matches[1] }   # capital first: not "port (6000): "
+  if ($t -cmatch '(?s).*custom program error: ?0x([0-9a-fA-F]{1,8})') { return [string][Convert]::ToInt64($Matches[1], 16) }
+  if ($t -cmatch '(?s).*[^A-Za-z]Custom[^A-Za-z0-9]{1,6}(?:\([A-Za-z0-9.]+\) ?)?(?:\(len=[0-9]+\) ?)?"?([0-9]+)') { return $Matches[1] }
+  return ''
+}
 # Invoke-Try <money if it fails in an unknown way> <exe> <args>: stdout on success; a failure is classified.
 # A 429 on a call that cannot have paid anything (money none) is retried once after 30 s.
 function Invoke-Try([string]$m, [string]$exe, [string[]]$argv = @()) {
@@ -242,29 +257,39 @@ function Read-Json([string]$t, [string]$what, [string]$money = 'none') {
 # A daemon / network / unknown error after the command may have reached the chain keeps $m.
 function Invoke-Classify([string]$t, [string]$m = 'none') {
   $check = D refund
-  if ($t -cmatch 'InvalidAccountForFee') { Fail $E_OTHER device-sol $t (Then (D fund-device '--sol 0.02 --yes') $CMD) none }
-  if ($t -cmatch 'insufficient lamports|insufficient funds') { Fail $E_OPERATOR not-funded $t (D fund-request) none }
-  if ($t -cmatch '6024|AmountExceedsAllowance') { Fail $E_OPERATOR spending-limit $t (Get-RaiseCapCmd) none }
-  if ($t -cmatch '6045|GrantExpired|6046|PermissionNotGranted|6047|GrantTargetMismatch|6000|Unauthorized') {
-    Fail $E_OTHER device-permission $t (Then (D refund '--revoke --yes') (D connect '--yes')) none }
-  if ($t -cmatch '6001|OperationPaused') { Fail $E_OTHER service-down $t 'sentinel-dvpn program status' none }
-  if ($t -cmatch '6015|NodeNotListed|6042|NodeReopened') { Fail $E_OTHER node-gone $t ((Unset NODE) + '; ' + (D connect)) none }
-  if ($t -cmatch '6016|NodeNotLive') { Fail $E_OTHER node-stale $t ((Unset NODE) + '; ' + (D connect)) none }
-  if ($t -cmatch '6017|NodePriceChanged') { Fail $E_OTHER price-changed $t $CMD none }
-  if ($t -cmatch '6035|GraceNotElapsed') { Fail $E_OTHER close-wait $t (D refund) refund }
-  if ($t -cmatch '6033|ChannelNotClosing') { Fail $E_OTHER not-closing $t (D refund '--yes') refund }
-  if ($t -cmatch '6032|ChannelNotOpen') { Fail $E_OTHER deposit-unusable $t (D connect '--yes') refund }
-  if ($t -cmatch '6023|BalanceZero') { Fail $E_OTHER nothing-to-withdraw $t (D refund) refund }
-  if ($t -cmatch 'escrow below node minimum') { Fail $E_USAGE escrow-below-minimum $t ((Unset ESCROW) + '; ' + (D connect)) none }
+  # proof that this call moved no tDVPN turns unclear into none ($z); a deposit already known (open, refund) is never talked away
+  $z = if ($m -in 'open', 'refund') { $m } else { 'none' }
+  $xu = if ($z -eq 'none') { $E_USAGE } else { $E_OTHER }   # exit 3 only with money none
+  $pc = Get-ProgCode $t   # program errors by number only where one is printed as such: "escrow 16000000" is not error 6000
+  if ($t -cmatch '[Ii]ndeterminate') {   # the SDK sent the transaction and could not learn its fate: never none, never a rerun
+    Fail $E_OTHER unknown $t $check $(if ($m -eq 'none') { 'unclear' } else { $m })
+  }
+  if ($t -cmatch 'InvalidAccountForFee') { Fail $E_OTHER device-sol $t (Then (D fund-device '--sol 0.02 --yes') $CMD) $z }
+  if ($t -cmatch 'insufficient lamports|insufficient funds') { Fail $E_OPERATOR not-funded $t (D fund-request) $z }
+  if ($pc -eq '6024' -or $t -cmatch 'AmountExceedsAllowance') { Fail $E_OPERATOR spending-limit $t (Get-RaiseCapCmd) $z }
+  if ($pc -in '6045', '6046', '6047', '6000' -or $t -cmatch 'GrantExpired|PermissionNotGranted|GrantTargetMismatch|Error Code: Unauthorized') {
+    Fail $E_OTHER device-permission $t (Then (D refund '--revoke --yes') (D connect '--yes')) $z }
+  if ($pc -eq '6001' -or $t -cmatch 'OperationPaused') { Fail $E_OTHER service-down $t 'sentinel-dvpn program status' $z }
+  if ($pc -in '6015', '6042' -or $t -cmatch 'NodeNotListed|NodeReopened') { Fail $E_OTHER node-gone $t ((Unset NODE) + '; ' + (D connect)) $z }
+  if ($pc -eq '6016' -or $t -cmatch 'NodeNotLive') { Fail $E_OTHER node-stale $t ((Unset NODE) + '; ' + (D connect)) $z }
+  if ($pc -eq '6017' -or $t -cmatch 'NodePriceChanged') { Fail $E_OTHER price-changed $t $CMD $z }
+  if ($pc -eq '6035' -or $t -cmatch 'GraceNotElapsed') { Fail $E_OTHER close-wait $t (D refund) refund }
+  if ($pc -eq '6033' -or $t -cmatch 'ChannelNotClosing') { Fail $E_OTHER not-closing $t (D refund '--yes') refund }
+  if ($pc -eq '6032' -or $t -cmatch 'ChannelNotOpen') { Fail $E_OTHER deposit-unusable $t (D connect '--yes') refund }
+  if ($pc -eq '6023' -or $t -cmatch 'BalanceZero') { Fail $E_OTHER nothing-to-withdraw $t (D refund) refund }
+  if ($t -cmatch 'escrow below node minimum') { Fail $xu escrow-below-minimum $t ((Unset ESCROW) + '; ' + (D connect)) $z }
   if ($t -cmatch 'binary not found|missing on PATH|executable file not found') {   # go-sdk ErrBinaryNotFound / preflight
     if ($m -eq 'none') { Fail $E_USAGE protocol-missing $t (Then (D install) $CMD) none }
     Fail $E_OTHER protocol-missing $t (Then (D install) $check) $m
   }
-  if ($t -cmatch 'a session is already active') { Fail $E_OTHER session-active $t (D status) none }
-  if ($t -cmatch 'no active session') { Fail $E_OTHER no-session $t "sentinel-dvpn client sessions --instance $INSTANCE" none }
-  if ($t -cmatch 'accepts .* arg|unknown flag|unknown command|is required|required flag') { Fail $E_USAGE usage $t "$CMD_BASE --help" none }
-  if ($t -cmatch 'ConstraintSeeds|2006|ConstraintAddress|2012') {
-    Fail $E_OTHER wrong-account $t "Select-String -Path docs\DIRECT-REFERENCE.md -Pattern 'wrong-account' -Context 0,1" none }
+  if ($t -cmatch 'a session is already active') { Fail $E_OTHER session-active $t (D status) $z }
+  if ($t -cmatch 'no active session') { Fail $E_OTHER no-session $t "sentinel-dvpn client sessions --instance $INSTANCE" $z }
+  if ($t -cmatch 'accepts .* arg|unknown flag|unknown command|is required|required flag') {
+    if ($m -eq 'none') { Fail $E_USAGE usage $t "$CMD_BASE --help" none }
+    Fail $E_OTHER usage $t $check $m
+  }
+  if ($pc -in '2006', '2012' -or $t -cmatch 'ConstraintSeeds|ConstraintAddress') {
+    Fail $E_OTHER wrong-account $t "Select-String -Path docs\DIRECT-REFERENCE.md -Pattern 'wrong-account' -Context 0,1" $z }
   if ($t -cmatch '\\\\\.\\pipe\\|ProtectedPrefix\\Administrators\\sentinel-dvpn|All pipe instances are busy|code = Unavailable|calling daemon|daemon unavailable') {
     if ($m -eq 'none') { Fail $E_OTHER daemon-unavailable $t (Then "sc.exe start '$SERVICE'" $CMD) none }
     Fail $E_OTHER daemon-unavailable $t $check $m
@@ -277,7 +302,10 @@ function Invoke-Classify([string]$t, [string]$m = 'none') {
     if ($m -eq 'none') { Fail $E_NETWORK rpc-unavailable $t ('Start-Sleep -Seconds 60; ' + $CMD) none }
     Fail $E_OTHER rpc-unavailable $t $check $m
   }
-  if ($t -cmatch 'fetching node|node not found') { Fail $E_OTHER node-gone $t ((Unset NODE) + '; ' + (D connect)) none }
+  if ($t -cmatch 'fetching node|node not found') {
+    if ($m -eq 'none') { Fail $E_OTHER node-gone $t ((Unset NODE) + '; ' + (D connect)) none }
+    Fail $E_OTHER node-gone $t $check $m
+  }
   if ($m -eq 'none') { Fail $E_OTHER unknown $t "Select-String -Path docs\DIRECT-REFERENCE.md -Pattern 'If something fails' -Context 0,14" none }
   Fail $E_OTHER unknown $t $check $m
 }

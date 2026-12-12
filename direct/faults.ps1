@@ -352,7 +352,8 @@ function Cl([string]$name, [string]$want, [string]$m, [string]$e) {
     $o = & $psExe -NoProfile -ExecutionPolicy Bypass -Command $cmd 2>$null | Out-String
     $rc = $LASTEXITCODE
   } finally { Remove-Item Env:\FX_E, Env:\FX_M -ErrorAction Ignore }
-  Test-Case $name $want $rc (@($o -split "`r?`n" | Where-Object { $_.Trim() }) | Select-Object -Last 1)
+  $script:CL_LAST = [string](@($o -split "`r?`n" | Where-Object { $_.Trim() }) | Select-Object -Last 1)
+  Test-Case $name $want $rc $script:CL_LAST
 }
 
 $E429 = 'error: searching accounts: (*jsonrpc.RPCError)(0x30)({\n Code: (int) 429,\n Message: (string) (len=31) "Connection rate limits exceeded",\n Data: (interface {}) <nil>\n})'
@@ -638,6 +639,30 @@ Cl cl-timeout-none rpc-unavailable none 'context deadline exceeded'
 Cl cl-timeout-unclear rpc-unavailable unclear 'context deadline exceeded'
 Cl cl-unknown-none unknown none 'something nobody has seen'
 Cl cl-unknown-unclear unknown unclear 'something nobody has seen'
+# a number inside an amount is not a program error, and a deposit already known is never talked away
+# ClM <case> <want code> <money in> <money out> <error text>
+function ClM([string]$name, [string]$want, [string]$m, [string]$mOut, [string]$e) {
+  Cl $name $want $m $e
+  $got = Read-Field $script:CL_LAST money
+  Add-Result "$name-money" $(if ($got -ceq $mOut) { '' } else { " money=$got(want $mOut);" }) "money $m -> $got"
+}
+ClM cl-amount-unclear unknown unclear unclear 'opening session: escrow 16000000 of 20060012 base units, node answered 500'
+ClM cl-amount-429 unknown unclear unclear 'opening session: escrow 14290000 base units, node answered 500'
+ClM cl-429-in-signature unknown unclear unclear 'transaction 5h429Kq429XyZ outcome unknown'
+ClM cl-indeterminate unknown unclear unclear 'indeterminate: transaction 5hKqXyZ sent; last poll: Code: (int) 429'
+ClM cl-indeterminate-none unknown none unclear 'transaction 5h429KqXyZ: outcome is indeterminate: context deadline exceeded'
+ClM cl-429-json rpc-busy unclear unclear 'rpc answered {"code":429,"message":"slow down"}'
+ClM cl-http-401 unknown unclear unclear 'Post "https://rpc.example": 401 Unauthorized'
+ClM cl-hex-code device-permission unclear none 'Transaction simulation failed: Error processing Instruction 1: custom program error: 0x1770'
+ClM cl-custom-json spending-limit unclear none 'simulate: error {"InstructionError":[1,{"Custom":6024}]}'
+ClM cl-custom-go spending-limit unclear none 'Err: map[InstructionError: [(json.Number) (len=1) "1", map[string]interface {}) { "Custom": (json.Number) (len=4) "6024" }]'
+ClM cl-go-unauthorized device-permission unclear none 'opening channel: Unauthorized (6000): the signer may not do this'
+ClM cl-go-node-stale node-stale unclear none 'opening channel: NodeNotLive (6016): the node has no recent heartbeat'
+ClM cl-go-401 unknown unclear unclear 'rpc answered Unauthorized (401): no key'
+ClM cl-port-in-parens unknown unclear unclear 'node answered on port (6000): bad request'
+ClM cl-keeps-open node-stale open open 'Error Code: NodeNotLive. Error Number: 6016'
+ClM cl-keeps-refund session-active refund refund 'calling daemon: a session is already active'
+ClM cl-node-text-unclear node-gone unclear unclear 'opening session: node not found'
 
 # --- live: is update-grant --allowance absolute? (the spending-limit next relies on it) ---
 $env:PATH = $PATH0
