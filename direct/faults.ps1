@@ -76,12 +76,21 @@ function Show-RpcMiss([string]$what, $reply) {
   $t = if ($null -eq $reply) { '(no JSON reply)' } else { ($reply | ConvertTo-Json -Compress -Depth 6) }
   [Console]::Error.WriteLine("holder lookup ($what) on ${RPCU}: $($t.Substring(0, [Math]::Min(300, $t.Length)))")
 }
+$OWNER = ((Real $REAL_DVPN @('key', 'show', 'owner')) | ConvertFrom-Json).public_key
+$DEVICE = ((Real $REAL_DVPND @('key', 'show', 'operator', '--instance', $INSTANCE)) | ConvertFrom-Json).public_key
+# the run's own keys are never the holder: close-all refuses --to its own owner (its own deposits are often the newest transactions)
+function Test-NotSelf([string]$a) {
+  if ($a -and $a -cne $OWNER -and $a -cne $DEVICE) { return $true }
+  [Console]::Error.WriteLine("holder lookup: skipped $a (this run's own key)"); return $false
+}
 function Find-HolderLargest {
   $la = Rpc "{`"jsonrpc`":`"2.0`",`"id`":1,`"method`":`"getTokenLargestAccounts`",`"params`":[`"$MINT`"]}"
   if (-not ($la -and $la.result -and @($la.result.value).Count)) { Show-RpcMiss 'getTokenLargestAccounts' $la; return '' }
   $ai = Rpc "{`"jsonrpc`":`"2.0`",`"id`":1,`"method`":`"getAccountInfo`",`"params`":[`"$($la.result.value[0].address)`",{`"encoding`":`"jsonParsed`"}]}"
   if (-not ($ai -and $ai.result -and $ai.result.value)) { Show-RpcMiss 'getAccountInfo' $ai; return '' }
-  return [string]$ai.result.value.data.parsed.info.owner
+  $who = [string]$ai.result.value.data.parsed.info.owner
+  if (Test-NotSelf $who) { return $who }
+  return ''
 }
 function Find-HolderRecent {
   $sg = Rpc "{`"jsonrpc`":`"2.0`",`"id`":1,`"method`":`"getSignaturesForAddress`",`"params`":[`"$MINT`",{`"limit`":15}]}"
@@ -92,7 +101,7 @@ function Find-HolderRecent {
     foreach ($b in @($tx.result.meta.postTokenBalances)) {
       if ($b.mint -ne $MINT -or -not $b.owner) { continue }
       if ([decimal]$b.uiTokenAmount.amount -le 0) { continue }
-      if (Test-OnCurve ([string]$b.owner)) { return [string]$b.owner }
+      if ((Test-OnCurve ([string]$b.owner)) -and (Test-NotSelf ([string]$b.owner))) { return [string]$b.owner }
     }
     Start-Sleep -Milliseconds 400
   }
@@ -111,8 +120,6 @@ if (-not $HOLDER) {
 }
 $rnd = New-Object byte[] 32; [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($rnd)
 $NO_TA = ConvertTo-Base58 (Get-Ed25519Public $rnd)
-$OWNER = ((Real $REAL_DVPN @('key', 'show', 'owner')) | ConvertFrom-Json).public_key
-$DEVICE = ((Real $REAL_DVPND @('key', 'show', 'operator', '--instance', $INSTANCE)) | ConvertFrom-Json).public_key
 $OWNER_KEY = Join-Path $env:USERPROFILE '.sentinel-dvpn\keys\owner.json'
 [Console]::Error.WriteLine("close-all cases use --to $HOLDER; fresh address $NO_TA")
 
@@ -153,6 +160,7 @@ if ($env:FX_SEQ_MATCH -and $all -like "*$($env:FX_SEQ_MATCH)*") {
   [System.IO.File]::WriteAllText($env:FX_SEQ_FILE, "$($n + 1)")
   [Console]::Out.WriteLine($(if ($n -eq 0) { $env:FX_SEQ_OUT1 } else { $env:FX_SEQ_OUT2 })); exit 0
 }
+if ($env:FX_MATCH2 -and $all -like "*$($env:FX_MATCH2)*") { [Console]::Out.WriteLine($env:FX_OUT2); exit 0 }
 if ($env:FX_MATCH -and $all -like "*$($env:FX_MATCH)*") {
   if ($env:FX_OUT) { [Console]::Out.WriteLine($env:FX_OUT); exit 0 }
   [Console]::Error.WriteLine(($env:FX_ERR -replace '\\n', "`n")); exit 1
@@ -526,12 +534,21 @@ if ($pda) { [void](Fx close-all-pda usage $none close-all @('--to', $pda)) }
 $pdaOk = if ($pda) { -not (Test-OnCurve $pda) } else { $true }
 Add-Result oncurve $(if ((Test-OnCurve $W30S) -and $pdaOk) { '' } else { ' a fresh key off the curve, or a channel PDA on it' }) "fresh key on the curve; channel PDA $(if ($pda) { $pda } else { '(none)' }) off it"
 [void](OkCase market-preview 2 'market: ' $none connect)
-Pv payees-connect { param($j) @($j.payees | Where-Object { $_.role -eq 'deposit' -and $_.payer -eq 'owner' -and $_.baseUnits -gt 0 -and $_.comesBack -eq 'unspent-part' }).Count -and @($j.payees | Where-Object { $_.role -eq 'rent' -and $_.payer -eq 'device' -and $_.lamports -eq 2169160 }).Count -and $j.feeLamports -ge 5000 } $none connect
-Pv grant-cap-default { param($j) $e = @($j.payees | Where-Object { $_.role -eq 'deposit' })[0].baseUnits; $j.what.Contains("open grant cap $($e * 10) + delegate $($e * 10) base units") -and @($j.payees | Where-Object { $_.lamports -eq 1671320 }).Count } @{ FX_MATCH = 'grant search'; FX_OUT = '[]' } connect
+# the auto-pick either opens a new channel (deposit + channel rent) or spends from an open one to that node
+# (no deposit, no rent): both are right; which one depends on what the wallet already holds
+Pv payees-connect { param($j) if ($j.what -match 'spend from open channel') { @($j.payees).Count -eq 0 -and $j.rentLamports -eq 0 } else { @($j.payees | Where-Object { $_.role -eq 'deposit' -and $_.payer -eq 'owner' -and $_.baseUnits -gt 0 -and $_.comesBack -eq 'unspent-part' }).Count -and @($j.payees | Where-Object { $_.role -eq 'rent' -and $_.payer -eq 'device' -and $_.lamports -eq 2169160 }).Count -and $j.feeLamports -ge 5000 } } $none connect
+Pv grant-cap-default { param($j) $e = (@($j.payees | Where-Object { $_.role -eq 'deposit' }) | Select-Object -First 1).baseUnits; $(if ($null -eq $e) { $j.what -match 'open grant cap [0-9]+ \+ delegate [0-9]+ base units' } else { $j.what.Contains("open grant cap $($e * 10) + delegate $($e * 10) base units") }) -and @($j.payees | Where-Object { $_.lamports -eq 1671320 }).Count } @{ FX_MATCH = 'grant search'; FX_OUT = '[]' } connect
 if (Test-Need payees-fund-dev funded) { Pv payees-fund-dev { param($j) @($j.payees).Count -eq 1 -and $j.payees[0].role -eq 'transfer' -and $j.payees[0].payer -eq 'owner' -and $j.payees[0].lamports -eq 1000000 -and $j.feeLamports -eq 5000 -and $j.rentLamports -eq 0 } $none fund-device @('--sol', '0.001') }
 $CH_OPEN = '2' + ('1' * 42); $CH_DUE = '3' + ('1' * 42)
 $FX_REFUND_CH = "[{`"address`":`"$CH_OPEN`",`"value`":{`"status`":0,`"escrow`":2000,`"redeemed`":0,`"close_started_at`":0}},{`"address`":`"$CH_DUE`",`"value`":{`"status`":1,`"escrow`":1000000,`"redeemed`":12,`"close_started_at`":1}}]"
 Pv payees-refund { param($j) @($j.payees | Where-Object { $_.role -eq 'refund' -and $_.payer -eq 'program' -and $_.baseUnits -eq 999988 }).Count -and @($j.payees | Where-Object { $_.lamports -eq 2169160 }).Count -and $j.feeLamports -ge 15000 -and $j.rentLamports -eq 0 } @{ FX_MATCH = 'channel search'; FX_OUT = $FX_REFUND_CH } refund
+# --revoke closes every grant of the owner, a replaced device's too, and names each one (no channels here, so nothing waits)
+Pv revoke-all-grants { param($j) $j.what.Contains('close grant FaultsGrantA (another device: FaultsOldDevice') -and $j.what.Contains('close grant FaultsGrantB') -and @($j.payees | Where-Object { $_.role -eq 'refund' -and $_.lamports -eq 2 * 1671320 }).Count -and $j.feeLamports -ge 15000 } @{
+  FX_MATCH = 'grant search'; FX_OUT = '[{"address":"FaultsGrantA","value":{"grantee":"FaultsOldDevice"}},{"address":"FaultsGrantB","value":{"grantee":"FaultsDevice"}}]'; FX_MATCH2 = 'channel search'; FX_OUT2 = '[]' } refund @('--revoke')
+# the real CLI takes --granter alone (no --grantee) and answers JSON: refund --revoke depends on it
+$gAll = Real $REAL_DVPN @('grant', 'search', '--granter', $OWNER); $gWhy = ''; $gN = 0
+if (-not "$gAll".Trim()) { $gWhy = ' no answer;' } else { try { $gN = @(ConvertFrom-JsonList $gAll | Where-Object { $_ }).Count } catch { $gWhy = " not JSON: $($_.Exception.Message);" } }
+Add-Result grant-search-all $gWhy "grants of this owner: $gN"
 if (Test-Need payees-close-all funded) { Pv payees-close-all { param($j) @($j.payees | Where-Object { $_.role -eq 'transfer' -and $_.to -eq $HOLDER }).Count -ge 1 -and $j.feeLamports -ge 5000 } $none close-all @('--to', $HOLDER) }
 # two tDVPN token accounts on the owner: the preview sends both balances and both rents
 $fxTa = '{"pubkey":"FaultsShimTokenAccount%N","account":{"owner":"TokenProgram","lamports":%L,"data":{"parsed":{"info":{"tokenAmount":{"amount":"%A","decimals":6}}}}}}'

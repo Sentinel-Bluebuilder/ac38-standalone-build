@@ -189,12 +189,14 @@ if ($script:RC -eq 0) {
   # --- 3. the proof run: the first protocol in full, then connect + disconnect for the rest ---
   $first = $true
   foreach ($p in $PROTOCOLS) {
+    $cell = @{ PROTOCOL = $p; ESCROW = $ESCROW }
+    if ($p -eq 'openvpn' -and $env:OPENVPN_NODE) { $cell.NODE = $env:OPENVPN_NODE; if ($env:OPENVPN_MAX_PRICE) { $cell.MAX_PRICE = $env:OPENVPN_MAX_PRICE } }
     # rpc-busy with money none (public devnet RPC 429s runner IPs): the same connect again after 30, 60, 120 s
-    Invoke-WalkStep "connect-$p" $true connect @('--yes') @{ PROTOCOL = $p; ESCROW = $ESCROW }
+    Invoke-WalkStep "connect-$p" $true connect @('--yes') $cell
     foreach ($w in 30, 60, 120) {
       if ($script:RC -eq 0 -or (Get-Field $script:LAST 'code') -ne 'rpc-busy' -or (Get-Field $script:LAST 'money') -ne 'none') { break }
       Add-Ev 'walk-errors.txt' "connect-$p rpc-busy (money none): again in $w s"; Start-Sleep -Seconds $w
-      Invoke-WalkStep "connect-$p-again" $true connect @('--yes') @{ PROTOCOL = $p; ESCROW = $ESCROW }
+      Invoke-WalkStep "connect-$p-again" $true connect @('--yes') $cell
     }
     # proof that the daemon starts with that config: the service state after its first start
     if ($first -and $script:RPC_SET) {
@@ -222,18 +224,19 @@ if ($script:RC -eq 0) {
   # writes are fees). ESCROW is passed explicitly anyway, and the owner's channels are counted before and after:
   # any channel faults opened is listed in RESULT.md and the close-all below covers every channel of the owner.
   if ($FAULTS -eq '1') {
+    $cli = Join-Path $env:ProgramFiles 'Agentic Privacy\bin\sentinel-dvpn.exe'   # by path: this process still has the PATH from before install
     $own = ''
-    try { $own = [string]((& sentinel-dvpn key show owner 2>$null | Out-String) | ConvertFrom-Json).public_key } catch { Add-Ev 'walk-errors.txt' "key show owner: $($_.Exception.Message)" }
+    try { $own = [string]((& $cli key show owner 2>$null | Out-String) | ConvertFrom-Json).public_key } catch { Add-Ev 'walk-errors.txt' "key show owner: $($_.Exception.Message)" }
     function Get-OwnerChannels {   # the owner's channel addresses (a top-level JSON array: foreach unrolls it on 5.1)
-      if (-not $own) { return @() }
-      $t = & sentinel-dvpn channel search --owner $own 2>$null | Out-String
+      if (-not $own) { return @('unread') }   # never 0: an unknown count must not look like "no deposit"
+      $t = & $cli channel search --owner $own 2>$null | Out-String
       try { return @(foreach ($c in ($t | ConvertFrom-Json)) { [string]$c.address }) } catch { Add-Ev 'walk-errors.txt' "channel search: $($_.Exception.Message)"; return @('unread') }
     }
     $chBefore = @(Get-OwnerChannels)
     Invoke-WalkStep faults $true faults @() @{ LOG = (Join-Path $EV 'faults.log'); ESCROW = $ESCROW }
     $chAfter = @(Get-OwnerChannels)
     $opened = @($chAfter | Where-Object { $chBefore -notcontains $_ })
-    $script:FAULT_DEPOSITS = "faults deposits: owner channels before $($chBefore.Count), after $($chAfter.Count), opened by faults $($opened.Count)$(if ($opened.Count) { ': ' + ($opened -join ', ') } else { '' }) (ESCROW $ESCROW base units); close-all below closes every channel of the owner"
+    $script:FAULT_DEPOSITS = if ($chBefore -contains 'unread' -or $chAfter -contains 'unread') { 'faults deposits: NOT READ (see walk-errors.txt); close-all below closes every channel of the owner' } else { "faults deposits: owner channels before $($chBefore.Count), after $($chAfter.Count), opened by faults $($opened.Count)$(if ($opened.Count) { ': ' + ($opened -join ', ') } else { '' }) (ESCROW $ESCROW base units); close-all below closes every channel of the owner" }
     Add-Ev 'faults-deposits.txt' $script:FAULT_DEPOSITS
   }
 

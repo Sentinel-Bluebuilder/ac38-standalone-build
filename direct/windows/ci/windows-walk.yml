@@ -27,6 +27,12 @@ on:
       faults:
         description: 'run direct\faults.ps1 (1 or 0)'
         default: '1'
+      openvpn_node:
+        description: 'NODE= for the openvpn cell only (a node that lists openvpn alone); empty = connect picks'
+        default: ''
+      openvpn_max_price:
+        description: 'MAX_PRICE= for the openvpn cell only, used with openvpn_node'
+        default: ''
       mcp:
         description: 'one more paid session through mcp/server.js (1 or 0)'
         default: '1'
@@ -100,6 +106,8 @@ jobs:
           PROTOCOLS: ${{ inputs.protocols }}
           FAULTS: ${{ inputs.faults }}
           MCP: ${{ inputs.mcp }}
+          OPENVPN_NODE: ${{ inputs.openvpn_node }}
+          OPENVPN_MAX_PRICE: ${{ inputs.openvpn_max_price }}
           LEFTOVER: ${{ inputs.leftover }}
           NODE: ${{ inputs.node }}
           MAX_PRICE: ${{ inputs.max_price }}

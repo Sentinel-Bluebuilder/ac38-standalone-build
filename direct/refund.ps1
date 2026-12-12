@@ -2,7 +2,8 @@
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File direct\refund.ps1                    # PREVIEW: what is due now, exit 2
 #   powershell -NoProfile -ExecutionPolicy Bypass -File direct\refund.ps1 --yes              # does it, then says when to run it again
-#   powershell -NoProfile -ExecutionPolicy Bypass -File direct\refund.ps1 --revoke --yes     # also closes the grant + revokes the delegate
+#   powershell -NoProfile -ExecutionPolicy Bypass -File direct\refund.ps1 --revoke --yes     # also closes every grant of the owner (this device's,
+#       and any left by a lost or replaced device key) + revokes the delegate
 #
 # The money path (docs/DIRECT-REFERENCE.md, step 8 "Refund"):
 #   1. start close  : sentinel-dvpn channel start-close-channel --channel <ch>   (open channels)
@@ -46,8 +47,9 @@ Invoke-Direct {
     return 0L
   }
   $bal = Get-UserBalance none
-  $grant = ''
-  if ($revoke) { $g = @(Read-Json (Invoke-Try none sentinel-dvpn @('grant', 'search', '--granter', $owner, '--grantee', $device)) 'grant search' | Where-Object { $_ }); if ($g.Count) { $grant = [string]$g[0].address } }
+  # every grant the owner gave, not only this device's: an old device's grant would keep its permission and its rent
+  $grants = @()
+  if ($revoke) { $grants = @(Read-Json (Invoke-Try none sentinel-dvpn @('grant', 'search', '--granter', $owner)) 'grant search' | Where-Object { $_ -and $_.address }) }
 
   $waitUntil = if ($toStart.Count) { $now + $grace } else { 0 }
   if ($waiting -gt 0 -and ($waitUntil -eq 0 -or $waiting -lt $waitUntil)) { $waitUntil = $waiting }   # the earliest due
@@ -69,7 +71,14 @@ Invoke-Direct {
   if ($toStart.Count) { $what += "(up to $escrowStart base units come back after the 2 h wait) " }
   if ($toClose.Count) { $what += "(up to $escrowClose base units move to your user balance, minus what the node redeems) " }
   if ($bal -gt 0 -or $toClose.Count) { $what += 'withdraw user balance to your wallet; ' }
-  if ($revoke -and $waitUntil -eq 0) { $what += "close grant $(if ($grant) { $grant } else { 'none' }) (rent back to owner) + revoke delegate; " }
+  if ($revoke -and $waitUntil -eq 0) {
+    if (-not $grants.Count) { $what += 'no grant to close; ' }
+    foreach ($g in $grants) {
+      $to = if ($g.value.grantee) { [string]$g.value.grantee } else { 'unknown' }
+      $what += "close grant $($g.address) ($(if ($to -ceq $device) { 'this device' } else { "another device: $to" }); rent back to owner); "
+    }
+    $what += 'revoke delegate; '
+  }
 
   if (-not $what) {
     if ($waitUntil -gt 0) { Out-WaitLine }
@@ -85,8 +94,8 @@ Invoke-Direct {
   if ($bal -gt 0 -or $toClose.Count) { Add-FeeTx 1 }   # withdraw-user-balance
   if ($bal -gt 0) { Add-Payee refund $owner $bal 0 yes program }
   if ($revoke -and $waitUntil -eq 0) {
-    Add-FeeTx 2   # grant close-grant + wallet revoke-delegate
-    if ($grant) { Add-Payee refund $owner 0 $RENT_GRANT yes program }
+    Add-FeeTx ($grants.Count + 1)   # one grant close-grant each + wallet revoke-delegate
+    if ($grants.Count) { Add-Payee refund $owner 0 ($grants.Count * $RENT_GRANT) yes program }
   }
   if ($toStart.Count) { $script:FEE_NOTE = "starting a close returns nothing yet: up to $escrowStart base units come back on the run after the 2 h wait" }
   Confirm $what $self
@@ -111,7 +120,7 @@ Invoke-Direct {
   if ($waitUntil -gt 0) { Out-WaitLine }
 
   if ($revoke) {
-    if ($grant) { Write-Err (Invoke-Try none sentinel-dvpn @('grant', 'close-grant', '--grant', $grant)); Start-Sleep -Seconds 7 }
+    foreach ($g in $grants) { Write-Err (Invoke-Try none sentinel-dvpn @('grant', 'close-grant', '--grant', [string]$g.address)); Start-Sleep -Seconds 7 }
     Write-Err (Invoke-Try none sentinel-dvpn @('wallet', 'revoke-delegate'))
   }
   $w = Read-Json (Invoke-Try none sentinel-dvpn @('wallet', 'balance')) 'wallet balance'
