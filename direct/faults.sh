@@ -79,7 +79,11 @@ holder_recent() {
     for hr_o in $(printf '%s' "$hr_t" | jq -r --arg m "$MINT" '.result.meta.postTokenBalances[]?
         | select(.mint == $m and .owner != null and ((.uiTokenAmount.amount // "0") | tonumber) > 0) | .owner' 2>/dev/null); do
       not_self "$hr_o" || continue
-      if python3 -I direct/soltx.py oncurve "$hr_o"; then printf '%s' "$hr_o"; return 0; fi
+      python3 -I direct/soltx.py oncurve "$hr_o" || continue
+      # it held tDVPN after that transaction; a wallet swept since then has no token account any more
+      hr_n=$(jr "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"getTokenAccountsByOwner\",\"params\":[\"$hr_o\",{\"mint\":\"$MINT\"},{\"encoding\":\"jsonParsed\"}]}")
+      if printf '%s' "$hr_n" | jq -e 'any(.result.value[]?; (.account.data.parsed.info.tokenAmount.amount | tonumber) > 0)' >/dev/null 2>&1; then printf '%s' "$hr_o"; return 0; fi
+      rpc_miss "getTokenAccountsByOwner $hr_o: holds no tDVPN now" "$hr_n"
     done
     sleep 1
   done
@@ -323,6 +327,10 @@ ESOCK='error: calling daemon: dial unix /var/lib/sentinel-dvpn/c1/daemon.sock: c
 NODE_OK=$($REAL_DVPN node search --service wireguard --live 2>/dev/null | jq -r '[.[] | select((.value.protocols // 0) as $m | $m > 0 and (pow(2; ($m | log2 | round)) == $m))]
   | sort_by(.value.channel_price_per_gb) | .[0].address // empty')
 
+# this device's address: a channel record is only reused when this key signs its vouchers
+DEV_ADDR=$(/usr/bin/sudo sentinel-dvpnd key show operator --instance "$INSTANCE" | jq -r '.public_key // empty')
+[ -n "$DEV_ADDR" ] || { echo "could not read the device address of instance $INSTANCE" >&2; exit 1; }
+
 echo "faults.sh $(date -u +%FT%TZ) on $(hostname -s); node $NODE_OK" | tee "$LOG"
 
 # ─── usage ───
@@ -402,7 +410,8 @@ fx  rpc-429-start        rpc-busy     FX_START_ERR="$E429" sh direct/connect.sh 
 # node-unreachable: the deposit opened, then the node's /v1/sessions timed out. The channel lookup before the
 # start finds none (a new channel), the one after finds it open: money open, next refund.sh. Not confirmed: unclear.
 ESILENT='error: calling daemon: rpc error: code = FailedPrecondition desc = failed precondition: opening session: Post "https://192.0.2.1:8447/v1/sessions": performing request: context deadline exceeded (Client.Timeout exceeded while awaiting headers)'
-for nu in "node-unreachable node-unreachable open [{\"address\":\"FaultsShimChannel\",\"value\":{\"status\":0}}]" \
+for nu in "node-unreachable node-unreachable open [{\"address\":\"FaultsShimChannel\",\"value\":{\"status\":0,\"voucher_signer\":\"$DEV_ADDR\"}}]" \
+          "node-silent-other-device rpc-unavailable unclear [{\"address\":\"FaultsOldChannel\",\"value\":{\"status\":0,\"voucher_signer\":\"FaultsOldDevice\"}}]" \
           "node-silent-no-channel rpc-unavailable unclear []"; do
   set -f; set -- $nu; set +f
   rm -f "$FX/seq"
@@ -530,6 +539,11 @@ ok_case market-preview   2 'market: ' sh direct/connect.sh
 # the auto-pick either opens a new channel (deposit + channel rent) or spends from an open one to that node
 # (no deposit, no rent): both are right; which one depends on what the wallet already holds
 pv  payees-connect   'if (.what | test("spend from open channel")) then (.payees == [] and .rentLamports == 0) else (.payees | any(.role == "deposit" and .payer == "owner" and .baseUnits > 0 and .comesBack == "unspent-part")) and (.payees | any(.role == "rent" and .payer == "device" and .lamports == 2169160)) and .feeLamports >= 5000 and .rentLamports >= 2169160 end'     sh direct/connect.sh
+# an open channel of a lost or replaced device key is not reused (S21); this device's own is
+pv  channel-other-device '(.payees | any(.role == "deposit" and .payer == "owner" and .baseUnits > 0)) and (.what | contains("into a new channel") and contains("deposit is open on this node (channel FaultsOldChannel)"))' \
+    NODE="$NODE_OK" MAX_PRICE=500 FX_MATCH='channel search' FX_OUT='[{"address":"FaultsOldChannel","value":{"status":0,"voucher_signer":"FaultsOldDevice"}}]' sh direct/connect.sh
+pv  channel-own-second   '.payees == [] and (.what | contains("spend from open channel FaultsOwnChannel"))' \
+    NODE="$NODE_OK" MAX_PRICE=500 FX_MATCH='channel search' FX_OUT="[{\"address\":\"FaultsOldChannel\",\"value\":{\"status\":0,\"voucher_signer\":\"FaultsOldDevice\"}},{\"address\":\"FaultsOwnChannel\",\"value\":{\"status\":0,\"voucher_signer\":\"$DEV_ADDR\"}}]" sh direct/connect.sh
 pv  grant-cap-default '(.payees | map(select(.role == "deposit"))[0].baseUnits) as $e | (if $e == null then (.what | test("open grant cap [0-9]+ \\+ delegate [0-9]+ base units")) else (.what | contains("open grant cap \($e * 10) + delegate \($e * 10) base units")) end) and (.payees | any(.role == "rent" and .lamports == 1671320))' \
     FX_MATCH='grant search' FX_OUT='[]' sh direct/connect.sh
 pv  payees-fund-dev  '.payees == [.payees[0]] and .payees[0].role == "transfer" and .payees[0].payer == "owner" and .payees[0].lamports == 1000000 and .feeLamports == 5000 and .rentLamports == 0'     sh direct/fund-device.sh --sol 0.001
@@ -721,6 +735,7 @@ clm cl-port-in-parens    unknown            unclear unclear 'opening session: po
 clm cl-hex-code          device-permission  unclear none    'Transaction simulation failed: Error processing Instruction 1: custom program error: 0x1770'
 clm cl-custom-json       spending-limit     unclear none    'simulate: error {"InstructionError":[1,{"Custom":6024}]}'
 clm cl-custom-go         spending-limit     unclear none    'Err: map[InstructionError: [(json.Number) (len=1) "1", map[string]interface {}) { "Custom": (json.Number) (len=4) "6024" }]'
+clm cl-other-signer      deposit-unusable   refund  refund  'calling daemon: rpc error: code = FailedPrecondition desc = the operator key is not the voucher signer of this channel'
 clm cl-keeps-open        node-stale         open    open    'Error Code: NodeNotLive. Error Number: 6016'
 clm cl-keeps-refund      session-active     refund  refund  'calling daemon: a session is already active'
 clm cl-node-text-unclear node-gone          unclear unclear 'opening session: node not found'

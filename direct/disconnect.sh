@@ -37,4 +37,4 @@ if plat_tunnel_up; then
   fail "$E_OTHER" tunnel-closing "$(plat_tunnel_name) is still up after stop" \
     "$(plat_svc_restart_cmd)" refund "No new money was spent ($SPENT base units used so far); the unused escrow is still held: sh direct/refund.sh --yes returns it."
 fi
-summary true disconnect "sh direct/refund.sh" "\"alternatives\":[\"sh direct/connect.sh\"],\"note\":\"refund.sh gets the unspent escrow back; connect.sh starts a new session\",\"session\":\"$SESSION\",\"spent\":$SPENT,\"ip\":\"$IP\",\"tunnel\":\"down\""
+summary true disconnect "sh direct/refund.sh" "\"alternatives\":[\"sh direct/connect.sh\"],\"note\":\"refund.sh gets the unspent escrow back; connect.sh starts a new session; spent is measured use: the node may collect up to the 100 MB blocks already signed\",\"session\":\"$SESSION\",\"spent\":$SPENT,\"ip\":\"$IP\",\"tunnel\":\"down\""

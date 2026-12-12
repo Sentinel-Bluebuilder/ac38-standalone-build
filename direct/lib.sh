@@ -534,6 +534,8 @@ classify() {
       fail "$E_OTHER" nothing-to-withdraw "$t" "sh direct/refund.sh" refund ;;
     *"escrow below node minimum"*)   # W77: the daemon refused before any deposit: nothing was sent
       fail "$xu" escrow-below-minimum "$t" "env -u ESCROW sh direct/connect.sh" "$z" ;;
+    *"not the voucher signer"*)   # the deposit was opened by another device key: only its vouchers count
+      fail "$E_OTHER" deposit-unusable "$t" "sh direct/refund.sh" "$z" ;;
     *"binary not found"*|*"missing on PATH"*|*"executable file not found"*)   # go-sdk ErrBinaryNotFound / preflight
       if [ "$m" = none ]; then
         fail "$E_USAGE" protocol-missing "$t" "sudo sh direct/install.sh && $CMD" none
@@ -646,6 +648,9 @@ try_raw() {
 dclient() {
   if [ -w "$SOCK" ]; then sentinel-dvpn client "$@"; else sudo sentinel-dvpn client "$@"; fi
 }
+
+# own_open_channel: from a `channel search` reply on stdin, the first open channel this device signs vouchers for
+own_open_channel() { jq -r --arg d "$DEVICE" '[.[]? | select(.value.status == 0 and .value.voucher_signer == $d)][0].address // empty'; }
 
 # ─── daemon lifecycle: the daemon refuses to start until the grant exists ("preflight failed: grant") ───
 # The instance folder is 0750 root:sentinel-dvpn: until your login session has the group (a new install, or macOS's

@@ -132,8 +132,11 @@ HOST=$(echo "$URI" | sed -e 's#^https://##' -e 's#:[0-9]*$##' -e 's#/.*##')
 NODE_IP=$(plat_resolve_ipv4 "$HOST") || NODE_IP=""
 [ -n "$NODE_IP" ] || fail "$E_OTHER" node-offline "cannot resolve node host $HOST" "env -u NODE sh direct/connect.sh" none
 
-CHANNEL=$(try none sentinel-dvpn channel search --owner "$OWNER" --node "$NODE" \
-  | jq -r '[.[] | select(.value.status == 0)][0].address // empty')
+# only a channel whose vouchers THIS device signs can carry a session: one that another (lost, replaced) device key
+# opened is still the owner's deposit, but the daemon refuses it. It gets a note; refund.sh returns it.
+CHANS=$(try none sentinel-dvpn channel search --owner "$OWNER" --node "$NODE")
+CHANNEL=$(printf '%s' "$CHANS" | own_open_channel)
+OTHER_CH=$(printf '%s' "$CHANS" | jq -r --arg d "$DEVICE" '[.[]? | select(.value.status == 0 and .value.voucher_signer != $d)][0].address // empty')
 if [ -z "$CHANNEL" ] && [ "$LEFT" -lt "$ESCROW" ]; then
   fail "$E_OPERATOR" spending-limit "grant allowance $LEFT < escrow $ESCROW" "$(raise_cap_cmd)" none
 fi
@@ -156,6 +159,7 @@ else
   if [ "$(try none sentinel-dvpn user search --owner "$OWNER" | jq 'length')" = 0 ]; then
     payee rent "new user account (program $PROGRAM_ID)" 0 "$RENT_USER" no device
   fi
+  [ -z "$OTHER_CH" ] || WHAT="$WHAT; another device's deposit is open on this node (channel $OTHER_CH), this device cannot use it: refund.sh --yes returns it"
   fee_tx 1   # the daemon's channel open, signed and paid by the device
   FEE_NOTE="the node is paid only what it redeems from the escrow; the rest comes back through refund.sh"
 fi
@@ -214,8 +218,7 @@ else
       # an open channel to this node is confirmed on chain; a failed or empty lookup stays rpc-unavailable/unclear.
       case $ERR1 in *"/v1/sessions"*)
         case $ERR1 in *"deadline exceeded"*|*"Timeout exceeded"*|*"timed out"*|*"connection refused"*|*"no route to host"*)
-          SILENT=$(try unclear sentinel-dvpn channel search --owner "$OWNER" --node "$NODE" \
-            | jq -r '[.[] | select(.value.status == 0)][0].address // empty')
+          SILENT=$(try unclear sentinel-dvpn channel search --owner "$OWNER" --node "$NODE" | own_open_channel)
           [ -z "$SILENT" ] || fail "$E_OTHER" node-unreachable \
             "node $NODE never answered the session start; the deposit is open in channel $SILENT ($(squash "$ERR1"))" \
             "sh direct/refund.sh" open \
@@ -227,8 +230,7 @@ else
     echo "RPC busy (429) on client start: checking for a channel, then retrying once in 30 s" >&2
     sleep 30
     # the first try may have opened a deposit: a failure of this read is money unclear, not none
-    OPENED=$(try unclear sentinel-dvpn channel search --owner "$OWNER" --node "$NODE" \
-      | jq -r '[.[] | select(.value.status == 0)][0].address // empty')
+    OPENED=$(try unclear sentinel-dvpn channel search --owner "$OWNER" --node "$NODE" | own_open_channel)
     if [ -n "$OPENED" ]; then
       echo "the first try opened channel $OPENED; reusing it" >&2
       OUT=$(try refund dclient start --instance "$INSTANCE" --node "$NODE" --channel "$OPENED")
