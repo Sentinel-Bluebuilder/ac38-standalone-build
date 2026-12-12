@@ -13,6 +13,7 @@
 #   -> full walk on the first protocol (connect, status, disconnect)
 #   -> connect + disconnect on each other protocol
 #   -> faults.ps1
+#   -> one session through the MCP server (vpn_up, vpn_agent_status, vpn_down; MCP=0 leaves it out)
 #   -> close-all (starts the closes, stops with close-wait) -> wait out the grace -> close-all until ok -> read back 0.
 # The runner's link to GitHub: GUARD_IPS = every remote IPv4 the runner processes hold
 # open plus the Actions hosts, so connect.ps1 routes them outside the tunnel; kill_switch stays 'off' (install
@@ -74,20 +75,22 @@ function Test-Egress([string]$label) {
 }
 
 # Invoke-WalkStep <name> <signs> <script> [args] [env]: run one direct\ script in a child PowerShell, keep everything,
-# never stop the run on a failure
-function Invoke-WalkStep([string]$Name, [bool]$Signs, [string]$ScriptName, [string[]]$ScriptArgs = @(), [hashtable]$Vars = @{}) {
+# never stop the run on a failure. With <node exe>, <script> is a .mjs in direct\windows\ci instead
+function Invoke-WalkStep([string]$Name, [bool]$Signs, [string]$ScriptName, [string[]]$ScriptArgs = @(), [hashtable]$Vars = @{}, [string]$NodeExe = '') {
   $script:N++
   $f = Join-Path $EV ('{0:d2}-{1}' -f $script:N, $Name)
   $envText = (@($Vars.GetEnumerator() | Where-Object { $_.Key -ne 'KEYFILE' } | ForEach-Object { "`$env:$($_.Key)='$($_.Value)'; " }) -join '')
   if ($Vars.ContainsKey('KEYFILE')) { $envText = "`$env:KEYFILE=<key file>; $envText" }
-  [System.IO.File]::WriteAllText("$f.cmd", "$envText" + "powershell -NoProfile -ExecutionPolicy Bypass -File direct\$ScriptName.ps1 $($ScriptArgs -join ' ')`n", $utf8)
+  $line = if ($NodeExe) { "node direct\windows\ci\$ScriptName.mjs" } else { "powershell -NoProfile -ExecutionPolicy Bypass -File direct\$ScriptName.ps1" }
+  [System.IO.File]::WriteAllText("$f.cmd", "$envText$line $($ScriptArgs -join ' ')`n", $utf8)
   Write-Host "=== $($script:N) $Name"
   $saved = @{}
   foreach ($k in $Vars.Keys) { $saved[$k] = [Environment]::GetEnvironmentVariable($k); [Environment]::SetEnvironmentVariable($k, [string]$Vars[$k]) }
   $rc = 1
   try {
-    $argv = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "direct\$ScriptName.ps1") + $ScriptArgs
-    $p = Start-Process -FilePath $PS -ArgumentList $argv -RedirectStandardOutput "$f.out" -RedirectStandardError "$f.err" -NoNewWindow -Wait -PassThru
+    $exe = if ($NodeExe) { $NodeExe } else { $PS }
+    $argv = if ($NodeExe) { @("direct\windows\ci\$ScriptName.mjs") + $ScriptArgs } else { @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "direct\$ScriptName.ps1") + $ScriptArgs }
+    $p = Start-Process -FilePath $exe -ArgumentList $argv -RedirectStandardOutput "$f.out" -RedirectStandardError "$f.err" -NoNewWindow -Wait -PassThru
     $rc = $p.ExitCode
   } catch {
     Add-Ev 'walk-errors.txt' "$Name could not start: $($_.Exception.Message)"
@@ -172,7 +175,13 @@ if ($script:RC -eq 0 -and $env:RPC_URL) {
 
 if ($script:RC -eq 0) {
   # --- 2. money ---
-  Invoke-WalkStep fund-request $false fund-request
+  # enough for every deposit of this run, or none is opened: one ESCROW per protocol, and one for the MCP session
+  $need = [long]$ESCROW * ($PROTOCOLS.Count + $(if ($env:MCP -ne '0') { 1 } else { 0 }))
+  Invoke-WalkStep fund-request $false fund-request @() @{ MIN_DVPN = $need; WANT_DVPN = $need; ESCROW = $ESCROW }
+  if ((Get-Field $script:LAST 'code') -eq 'not-funded') {
+    Add-Ev 'walk-errors.txt' "the wallet cannot pay the $need base units this run needs: no session, no faults, only close-all"
+    $PROTOCOLS = @(); $FAULTS = '0'; $env:MCP = '0'
+  }
   Invoke-WalkStep fund-device $true fund-device @('--sol', '0.03', '--yes')
 
   # --- 3. the proof run: the first protocol in full, then connect + disconnect for the rest ---
@@ -224,6 +233,14 @@ if ($script:RC -eq 0) {
     $opened = @($chAfter | Where-Object { $chBefore -notcontains $_ })
     $script:FAULT_DEPOSITS = "faults deposits: owner channels before $($chBefore.Count), after $($chAfter.Count), opened by faults $($opened.Count)$(if ($opened.Count) { ': ' + ($opened -join ', ') } else { '' }) (ESCROW $ESCROW base units); close-all below closes every channel of the owner"
     Add-Ev 'faults-deposits.txt' $script:FAULT_DEPOSITS
+  }
+
+  # --- 4b. the same session through the MCP server. After faults, because vpn_down starts the close of every deposit ---
+  if ($env:MCP -ne '0') {
+    $nodeCmd = Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    $nodeExe = if ($nodeCmd) { $nodeCmd.Source } else { 'node-not-found.exe' }   # no Node: the step fails and says so
+    Invoke-WalkStep mcp $true mcp-walk @("`"$EV`"", $PROTOCOLS[0]) @{ ESCROW = $ESCROW } $nodeExe
+    [void](Test-Egress 'after mcp')
   }
 
   # --- 5. close-all: the first run starts the closes and stops with close-wait; wait out the grace ---

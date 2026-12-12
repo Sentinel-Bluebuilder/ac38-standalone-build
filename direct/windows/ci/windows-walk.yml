@@ -27,6 +27,9 @@ on:
       faults:
         description: 'run direct\faults.ps1 (1 or 0)'
         default: '1'
+      mcp:
+        description: 'one more paid session through mcp/server.js (1 or 0)'
+        default: '1'
       leftover:
         description: 'channel addresses an earlier, stopped run left open (space-separated); RESULT.md says whether close-all closed each'
         default: ''
@@ -96,6 +99,7 @@ jobs:
           BUNDLE_URL: ${{ inputs.bundle_url }}
           PROTOCOLS: ${{ inputs.protocols }}
           FAULTS: ${{ inputs.faults }}
+          MCP: ${{ inputs.mcp }}
           LEFTOVER: ${{ inputs.leftover }}
           NODE: ${{ inputs.node }}
           MAX_PRICE: ${{ inputs.max_price }}
