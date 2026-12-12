@@ -24,7 +24,7 @@
 #      restart on failure, and its own PATH with bin\v2ray, bin\xray, bin\hysteria2 (a known upstream gap).
 #      Not started here: the daemon refuses to start until the grant exists; connect.ps1 starts it
 #   7. adds you to the sentinel-dvpn group, so a non-admin shell can read the daemon (status.ps1) after a new sign-in
-# Env: BUNDLE_DIR, BUNDLE_URL, SKIP_PROTOCOLS, KEYFILE, OWNER, KILL_SWITCH=on, INSTANCE (default c1), KIT_DIR (default
+# Env: BUNDLE_DIR, BUNDLE_URL, BUNDLE_SUMS_SHA256 (refuse a downloaded SHA256SUMS with another hash), SKIP_PROTOCOLS, KEYFILE, OWNER, KILL_SWITCH=on, INSTANCE (default c1), KIT_DIR (default
 #      %ProgramFiles%\Agentic Privacy).
 $ScriptFile = $PSCommandPath; $ScriptArgs = $args; $STEP = 'install'
 . (Join-Path $PSScriptRoot 'lib.ps1')
@@ -59,7 +59,7 @@ Invoke-Direct {
   if ($PSVersionTable.PSEdition -ne 'Core') { $env:PSModulePath = [Environment]::GetEnvironmentVariable('PSModulePath', 'Machine') }
   $again = D install
   $osArch = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment').PROCESSOR_ARCHITECTURE
-  if ($osArch -ne 'AMD64') { Fail $E_USAGE unsupported-arch "this PC is ${osArch}: the standalone bundle is built for windows-amd64 only; nothing installed. Use the app (Path A)" "Select-String -Path AGENTS.md -Pattern 'Two paths' -Context 0,6" none }
+  if ($osArch -ne 'AMD64') { Fail $E_USAGE unsupported-arch "this PC is ${osArch}: the standalone bundle is built for windows-amd64 only; nothing installed. Use the app (Path A): https://github.com/Sentinel-Bluebuilder/agentic-privacy-solana-devnet" "Select-String -Path docs\DIRECT-REFERENCE.md -Pattern unsupported-arch" none }
   $SKIP = @("$env:SKIP_PROTOCOLS" -split '\s+' | Where-Object { $_ })
   foreach ($sp in $SKIP) { if ($PROTOCOLS -notcontains $sp) { Fail $E_USAGE usage "SKIP_PROTOCOLS names ${sp}: not one of $($PROTOCOLS -join ' ')" ((Unset SKIP_PROTOCOLS) + '; ' + $again) none } }
   $WANT = @($PROTOCOLS | Where-Object { $SKIP -notcontains $_ })
@@ -106,8 +106,17 @@ Invoke-Direct {
   } else {
     $burl = if ($env:BUNDLE_URL) { $env:BUNDLE_URL.TrimEnd('/') } else { $RELEASE_URL }
     if ($burl -notmatch '^https://') { Fail $E_USAGE usage "BUNDLE_URL=$burl is not an https URL" ((Unset BUNDLE_URL) + '; ' + $again) none }
+    # a retry keeps the bundle and its pin: in a fresh shell it would otherwise take the default release, unpinned
+    if ($env:BUNDLE_SUMS_SHA256) { $again = (SetEnv BUNDLE_SUMS_SHA256 $env:BUNDLE_SUMS_SHA256) + '; ' + $again }
+    if ($env:BUNDLE_URL) { $again = (SetEnv BUNDLE_URL $env:BUNDLE_URL) + '; ' + $again }
     $relSums = Join-Path $work 'release-SHA256SUMS'
     Invoke-Step $E_NETWORK download-failed ('Start-Sleep -Seconds 60; ' + $again) none curl @('-fsSL', '-o', $relSums, "$burl/SHA256SUMS")
+    # BUNDLE_SUMS_SHA256 (get.ps1 passes the hash written into it): this must be the very SHA256SUMS of that release.
+    # Set but empty is refused too (Test-Path Env: does not see an empty variable in 5.1)
+    if ([Environment]::GetEnvironmentVariables().Contains('BUNDLE_SUMS_SHA256')) {
+      $sumsGot = Get-Sha $relSums
+      if ($sumsGot -ne "$env:BUNDLE_SUMS_SHA256".Trim()) { Fail $E_SAFETY checksum-mismatch "$burl/SHA256SUMS has SHA-256 $sumsGot, not BUNDLE_SUMS_SHA256=$env:BUNDLE_SUMS_SHA256; nothing installed" "curl.exe -fsSL $burl/SHA256SUMS" none }
+    }
     $hit = @([System.IO.File]::ReadAllLines($relSums) | Where-Object { $_ -match "^[0-9a-f]{64}\s+\*?$([regex]::Escape($BUNDLE_NAME))$" })
     if ($hit.Count -ne 1) { Fail $E_SAFETY checksum-mismatch "$burl/SHA256SUMS lists no single $BUNDLE_NAME; nothing installed" "curl.exe -fsSL $burl/SHA256SUMS" none }
     $zipSha = ($hit[0] -split '\s+')[0]

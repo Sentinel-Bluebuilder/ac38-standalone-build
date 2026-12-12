@@ -87,7 +87,7 @@ fi
 case $(uname -m) in
   x86_64) ARCH=amd64 ;;
   aarch64|arm64) ARCH=arm64 ;;
-  *) fail "$E_USAGE" unsupported-arch "this CPU is $(uname -m): the standalone bundle is built for amd64 (and arm64 where listed); nothing installed. Use the app (Path A)" "grep -n -A6 'Two paths' AGENTS.md" none ;;
+  *) fail "$E_USAGE" unsupported-arch "this CPU is $(uname -m): the standalone bundle is built for amd64 (and arm64 where listed); nothing installed. Use the app (Path A): https://github.com/Sentinel-Bluebuilder/agentic-privacy-solana-devnet" "grep -n unsupported-arch docs/DIRECT-REFERENCE.md" none ;;
 esac
 case $(uname -s) in Darwin) OSN=darwin ;; *) OSN=linux ;; esac
 need curl
@@ -116,7 +116,7 @@ elif [ -n "$BUNDLE_URL" ]; then
   if ! grep -E "^[0-9a-f]{64} [ *]?$BA\$" "$TMP/SHA256SUMS" > "$TMP/archive.sum"; then
     # the bundle is built per CPU as the patched daemon exists (today linux-amd64 only): no asset = this CPU is not supported yet
     grep -qE " [ *]?standalone-$OSN-[a-z0-9]+[.]tar[.]gz\$" "$TMP/SHA256SUMS" \
-      && fail "$E_USAGE" unsupported-arch "the standalone bundle has no $OSN-$ARCH build yet (it lists: $(grep -oE "standalone-$OSN-[a-z0-9]+" "$TMP/SHA256SUMS" | tr '\n' ' ')); nothing installed. Use the app (Path A)" "grep -n -A6 'Two paths' AGENTS.md" none
+      && fail "$E_USAGE" unsupported-arch "the standalone bundle has no $OSN-$ARCH build yet (it lists: $(grep -oE "standalone-$OSN-[a-z0-9]+" "$TMP/SHA256SUMS" | tr '\n' ' ')); nothing installed. Use the app (Path A): https://github.com/Sentinel-Bluebuilder/agentic-privacy-solana-devnet" "grep -n unsupported-arch docs/DIRECT-REFERENCE.md" none
     fail "$E_SAFETY" checksum-mismatch "$BUNDLE_URL/SHA256SUMS lists no standalone-$OSN archive; nothing installed" "curl -fsSL $BUNDLE_URL/SHA256SUMS" none
   fi
   step "$E_NETWORK" download-failed "sleep 60 && $BRETRY" none curl -fsSL -o "$TMP/$BA" "$BUNDLE_URL/$BA"
@@ -148,7 +148,7 @@ else
       || fail "$E_SAFETY" checksum-mismatch "SHA-256 mismatch on the downloaded binaries; not installed" "sudo BUILD=1 sh direct/install.sh"
     for tool in sentinel-dvpnd sentinel-dvpn; do cp "$TMP/$tool-linux-$ARCH" "$B/bin/$tool"; done
   fi
-  [ "$OSN" = linux ] || fail "$E_USAGE" usage "macOS needs the standalone bundle (BUNDLE_URL= or BUNDLE_DIR=): the direct-v1 release is Linux only" "grep -n BUNDLE docs/STANDALONE-CONTRACT.md" none
+  [ "$OSN" = linux ] || fail "$E_USAGE" usage "macOS needs the standalone bundle (BUNDLE_URL= or BUNDLE_DIR=): the direct-v1 release is Linux only" "sh direct/install.sh --help" none
   # V2Ray / Xray / Hysteria2: the Linux app's build/deps.lock.json (version, url, sha256 per arch). Kept when already in place
   # with the same pin (PROTO_ROOT/<name>/.pin), so a rerun downloads nothing
   if [ "$ARCH" = amd64 ]; then

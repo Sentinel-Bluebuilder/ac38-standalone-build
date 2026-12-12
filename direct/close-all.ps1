@@ -7,8 +7,9 @@
 #   1. disconnect.ps1                 stop any session
 #   2. refund.ps1 --revoke --yes      close what is due, withdraw, then close the grant and revoke the delegate.
 #                                     If a close is still in its 2 h wait, it stops with close-wait and the time
-#   3. sweep the owner key: all tDVPN (one Token-2022 transferChecked) and close its token account (its ~0.002
-#      SOL rent goes to --to) in one transaction; then all SOL but the 5000-lamport fee, to --to
+#   3. sweep the owner key: for each tDVPN token account, all its tDVPN (Token-2022 transferChecked) and close it
+#      (its ~0.002 SOL rent goes to --to) in one transaction; check that none is left; then all SOL but the
+#      5000-lamport fee, to --to
 #   4. sweep the device key: all SOL but one fee, to --to (signed from the daemon home's key file, read in place)
 #   5. reads both balances back and checks 0 SOL and 0 tDVPN
 # The sends are built and signed here, like fund-device.ps1: direct\soltx.ps1 (PowerShell only) makes the
@@ -40,18 +41,19 @@ Invoke-Direct {
   if ($to -eq $owner -or $to -eq $device) { Fail $E_USAGE usage '--to must be another address, not this box''s own key' (D close-all '--help') none }
 
   function Get-Bal([string]$a) { return (Read-Json (Invoke-Try none sentinel-dvpn @('wallet', 'balance', '--owner', $a)) 'wallet balance') }
-  # Get-TokenAccount <owner>: its tDVPN token account @{ pubkey; program; amount; decimals; lamports }, or $null
-  function Get-TokenAccount([string]$who) {
+  # Get-TokenAccounts <owner>: one @{ pubkey; program; amount; decimals; lamports } per tDVPN token account it has
+  # (a wallet can have several; none: nothing). Call it inside @( ). An RPC that does not answer ends the script
+  function Get-TokenAccounts([string]$who) {
     $j = Get-Rpc getTokenAccountsByOwner "[`"$who`",{`"mint`":`"$MINT`"},{`"encoding`":`"jsonParsed`",`"commitment`":`"confirmed`"}]"
-    if (-not $j -or -not $j.result) { Fail $E_NETWORK rpc-unavailable "cannot read the token accounts of $who from $NODE_RPC" ('Start-Sleep -Seconds 60; ' + $CMD) none }
-    $v = @($j.result.value | Where-Object { $_ }) | Select-Object -First 1
-    if (-not $v) { return $null }
-    $ta = $v.account.data.parsed.info.tokenAmount
-    return @{ pubkey = [string]$v.pubkey; program = [string]$v.account.owner; amount = [string]$ta.amount; decimals = [string]$ta.decimals; lamports = [long]$v.account.lamports }
+    if (-not $j -or -not $j.result -or $j.result.value -isnot [array]) { Fail $E_NETWORK rpc-unavailable "cannot read the token accounts of $who from $NODE_RPC" ('Start-Sleep -Seconds 60; ' + $CMD) none }
+    foreach ($v in $j.result.value) {
+      $ta = $v.account.data.parsed.info.tokenAmount
+      @{ pubkey = [string]$v.pubkey; program = [string]$v.account.owner; amount = [string]$ta.amount; decimals = [string]$ta.decimals; lamports = [long]$v.account.lamports }
+    }
   }
 
   # the tDVPN needs a token account at --to: checked before anything is signed
-  if ((Get-TokenAccount $owner) -and -not (Get-TokenAccount $to)) {
+  if (@(Get-TokenAccounts $owner).Count -and -not @(Get-TokenAccounts $to).Count) {
     Fail $E_OPERATOR no-token-account "$to has no tDVPN token account to receive the owner's tDVPN" (D close-all '--help') none `
       'Nothing was paid. Pass a --to that already holds tDVPN (your funder''s wallet does).'
   }
@@ -71,8 +73,11 @@ Invoke-Direct {
     $rw = if ($rp -and $rp.what) { [string]$rp.what } elseif ($rp -and $rp.next) { [string]$rp.next } else { 'nothing' }
     if ($rp -and $rp.payees) { foreach ($p in @($rp.payees)) { [void]$PAYEES.Add([ordered]@{ role = $p.role; to = $p.to; payer = $p.payer; baseUnits = [long]$p.baseUnits; tdvpn = [string]$p.tdvpn; lamports = [long]$p.lamports; comesBack = $p.comesBack }) } }
     if ($rp -and $rp.feeLamports) { Add-FeeTx ([int]([long]$rp.feeLamports / 5000)) }
-    $ta = Get-TokenAccount $owner
-    if ($ta) { Add-Payee transfer $to $od $ta.lamports no owner; Add-FeeTx 1 }   # transferChecked + closeAccount
+    $tas = @(Get-TokenAccounts $owner)
+    if ($tas.Count) {   # every token account: transferChecked + closeAccount, its tDVPN and its rent
+      $od = 0L; $tr = 0L; foreach ($ta in $tas) { $od += [long]$ta.amount; $tr += $ta.lamports }
+      Add-Payee transfer $to $od $tr no owner; Add-FeeTx $tas.Count
+    }
     if ($ol -gt 2 * $FEE) { Add-Payee transfer $to 0 ($ol - 2 * $FEE) no owner; Add-FeeTx 1 }
     if ($dl -gt $FEE) { Add-Payee transfer $to 0 ($dl - $FEE) no device; Add-FeeTx 1 }
     $script:FEE_NOTE = 'the SOL sends are the balances read now minus their own fee; step 2''s rent refunds add to them'
@@ -100,18 +105,24 @@ Invoke-Direct {
 
   # --- 3. owner: all tDVPN (transferChecked) + close its token account (rent to --to), then all SOL ---
   $sigs = [ordered]@{}
-  $ta = Get-TokenAccount $owner
-  if ($ta) {
+  foreach ($ta in @(Get-TokenAccounts $owner)) {
     $dst = $ta.pubkey
     if ([long]$ta.amount -gt 0) {
-      $tt = Get-TokenAccount $to
+      $tt = @(Get-TokenAccounts $to) | Select-Object -First 1   # any one of --to's accounts can receive it
       if (-not $tt) { Fail $E_OPERATOR no-token-account "$to has no tDVPN token account to receive $(Format-Tdvpn ([long]$ta.amount)) tDVPN" (D close-all '--help') none `
-          'Nothing was sent. The refund and revoke are done; the tDVPN is still on the owner key.' }
+          "Nothing more was sent. The refund and revoke are done; the tDVPN in $($ta.pubkey) is still on the owner key." }
       $dst = $tt.pubkey
     }
     Send-SolTx $ownerKey $owner none "transferChecked $($ta.amount) base units $($ta.pubkey) -> $dst + closeAccount $($ta.pubkey) (rent to $to)" `
       token @($ta.pubkey, $MINT, $dst, $ta.amount, $ta.decimals, $ta.program, $to)
-    $sigs['owner-tdvpn'] = $TX_SIG; Start-Sleep -Seconds 7
+    Write-Note "swept token account $($ta.pubkey): $TX_SIG"
+    $sigs['owner-tdvpn'] = $TX_SIG; Start-Sleep -Seconds 7   # the JSON line carries the last one; stderr has them all
+  }
+  # before the SOL goes (it pays the fees): no tDVPN token account may be left
+  $left = @(Get-TokenAccounts $owner)
+  if ($left.Count) {
+    Fail $E_OTHER sweep-incomplete "the owner still has a tDVPN token account: $($left[0].pubkey) with $($left[0].amount) base units; its SOL was not sent yet" `
+      ('Start-Sleep -Seconds 30; ' + (D close-all "--to $to --yes")) none 'No deposit is open; what is left is still on this box''s keys and a rerun sends it.'
   }
   $ol = [long](Get-Bal $owner).lamports
   if ($ol -gt $FEE) {

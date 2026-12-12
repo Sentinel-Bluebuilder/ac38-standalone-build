@@ -17,7 +17,7 @@ set -eu
 
 RELEASE=@@RELEASE@@
 SUMS_SHA=@@SUMS_SHA@@
-DIR=${DIR:-$PWD/agentic-privacy}
+AGAIN="curl -fsSL $RELEASE/get.sh | sh"
 
 say() { printf '%s\n' "$*" >&2; }
 # One JSON line on stdout, like every script in direct/ (docs/DIRECT-REFERENCE.md).
@@ -28,6 +28,13 @@ die() { # <exit> <code> <error> <next>
 }
 sha() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1; }
 
+# everything runs inside main, called on the last line: a download cut midway then runs nothing
+main() {
+DIR=${DIR:-$PWD/agentic-privacy}
+# the script changes folder below, so a relative path must be made absolute first
+case "$DIR" in /*) ;; *) DIR=$PWD/$DIR ;; esac
+case "${KEYFILE:-}" in ''|/*) ;; *) KEYFILE=$PWD/$KEYFILE ;; esac
+
 case "$(uname -s)-$(uname -m)" in
   Linux-x86_64|Darwin-arm64) ;;
   *) die 3 unsupported-arch "no standalone build for $(uname -s) $(uname -m): use the app" \
@@ -36,21 +43,21 @@ esac
 for t in curl tar sudo; do
   command -v "$t" >/dev/null 2>&1 || die 3 tool-missing "$t is not installed" "command -v $t"
 done
-case "$DIR" in *[!A-Za-z0-9_./+-]*) die 3 usage "DIR may hold only letters, digits and _ . / + -" "sh get.sh" ;; esac
+case "$DIR" in *[!A-Za-z0-9_./+-]*) die 3 usage "DIR may hold only letters, digits and _ . / + -" "$AGAIN" ;; esac
 
 # a git clone holds the same files: replacing direct/ there would delete someone's uncommitted work
-[ ! -e "$DIR/.git" ] || die 3 usage "$DIR is a git clone; choose another folder with DIR=" "DIR=$HOME/agentic-privacy sh get.sh"
+[ ! -e "$DIR/.git" ] || die 3 usage "$DIR is a git clone; choose another folder with DIR=" "curl -fsSL $RELEASE/get.sh | DIR=$HOME/agentic-privacy sh"
 
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
-fetch() { curl -fsSL --retry 3 --proto '=https' -o "$TMP/$1" "$RELEASE/$1" || die 6 download-failed "could not download $RELEASE/$1" "sh get.sh"; }
+fetch() { curl -fsSL --retry 3 --proto '=https' -o "$TMP/$1" "$RELEASE/$1" || die 6 download-failed "could not download $RELEASE/$1" "$AGAIN"; }
 
 fetch SHA256SUMS
-[ "$(sha "$TMP/SHA256SUMS")" = "$SUMS_SHA" ] || die 5 checksum-mismatch "SHA256SUMS differs from the hash in get.sh; nothing installed" "sh get.sh"
+[ "$(sha "$TMP/SHA256SUMS")" = "$SUMS_SHA" ] || die 5 checksum-mismatch "SHA256SUMS differs from the hash in get.sh; nothing installed" "$AGAIN"
 fetch agentic-privacy-direct.tar.gz
 WANT=$(awk '$2 == "agentic-privacy-direct.tar.gz" { print $1; exit }' "$TMP/SHA256SUMS")
 [ -n "$WANT" ] && [ "$(sha "$TMP/agentic-privacy-direct.tar.gz")" = "$WANT" ] \
-  || die 5 checksum-mismatch "agentic-privacy-direct.tar.gz differs from SHA256SUMS; nothing installed" "sh get.sh"
+  || die 5 checksum-mismatch "agentic-privacy-direct.tar.gz differs from SHA256SUMS; nothing installed" "$AGAIN"
 
 mkdir -p "$DIR"
 # an older copy of these scripts goes first, so no file that this release dropped stays behind
@@ -67,6 +74,9 @@ set -- BUNDLE_URL="$RELEASE" BUNDLE_SUMS_SHA256="$SUMS_SHA"
 [ -n "${KILL_SWITCH:-}" ] && set -- "$@" KILL_SWITCH="$KILL_SWITCH"
 [ -n "${INSTANCE:-}" ] && set -- "$@" INSTANCE="$INSTANCE"
 rc=0
-sudo "$@" sh direct/install.sh || rc=$?
+# not the pipe of `curl | sh`: a command reading stdin would eat the rest (sudo asks on the terminal itself)
+sudo "$@" sh direct/install.sh </dev/null || rc=$?
 [ "$rc" != 0 ] || say "run every next command from: cd $DIR"
 exit "$rc"
+}
+main

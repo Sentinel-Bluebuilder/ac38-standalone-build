@@ -113,7 +113,7 @@ while read -r SRC TPROG AMT DEC _ <&4; do   # fd 4: nothing inside the loop can 
     tacct "$TO"; DST=$(echo "$TACCT" | awk '{print $1}')
     [ -n "$DST" ] || fail "$E_OPERATOR" no-token-account "$TO has no tDVPN token account to receive $(tdvpn "$AMT") tDVPN" \
       "sh direct/close-all.sh --help" none \
-      "Nothing was sent. The refund and revoke are done; the tDVPN is still on the owner key."
+      "Nothing ${SIGS:+more }was sent. The refund and revoke are done; the $(tdvpn "$AMT") tDVPN in token account $SRC is still on the owner key."
   fi
   sol_send "$OWNER_KEY" "$OWNER" none "transferChecked $AMT base units $SRC -> $DST + closeAccount $SRC (rent to $TO)" \
     token "$SRC" "$MINT" "${DST:-$SRC}" "$AMT" "$DEC" "$TPROG" "$TO"

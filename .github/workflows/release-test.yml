@@ -1,0 +1,62 @@
+# direct/release-test.yml: build the standalone release files and publish them as a PRERELEASE of this build repo, so
+# the one-line installers can be tried for real. Installed as .github/workflows/release-test.yml. No wallet, no secret.
+name: release-test
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'prerelease tag to create (must not exist)'
+        default: 'direct-v2-test1'
+      tools_run_id:
+        description: 'macos-tools run whose tools artifact goes into the macOS bundle'
+        default: '48815784786'
+permissions:
+  contents: write
+  actions: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ inputs.tag }}
+      SRC: https://github.com/${{ github.repository }}/releases/download/bundles-dev
+      LINUX_SHA: d87df8b3d6e1073407b768fb53ac50b8f0ae150f2dd51b47840c8e00177648cb
+      WINDOWS_SHA: 9d9ab15b0d93c6a4cabf5ccaf45e7d418dd3e424eae1fa27b1cd2457e5aacbdf
+      BASE_SHA256: 391c6de4ca7f30c5d1d1e23175659914b8b6c31b52ba8a9f0ae36bebd8909e95
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: standalone-darwin-arm64-tools
+          run-id: ${{ inputs.tools_run_id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/toolsart
+      - name: inputs, each checked against its pinned SHA-256
+        run: |
+          set -euo pipefail
+          case "$TAG" in direct-v2-test[0-9]*) ;; *) echo "tag must be direct-v2-test<N>"; exit 2 ;; esac
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -O "$SRC/standalone-linux-amd64.tar.gz"
+          curl -fsSL --retry 3 -O "$SRC/standalone-windows-amd64.zip"
+          printf '%s  %s\n' "$LINUX_SHA" standalone-linux-amd64.tar.gz "$WINDOWS_SHA" standalone-windows-amd64.zip | sha256sum -c
+          cd "$GITHUB_WORKSPACE"
+          BASE_URL="$SRC/standalone-darwin-arm64-base.tar.gz" TOOLS_DIR="$RUNNER_TEMP/toolsart" OUT="$RUNNER_TEMP/mac" \
+            bash direct/macos/ci/merge-bundle.sh
+          tar --sort=name --owner=0 --group=0 --numeric-owner --mtime='2026-12-12 00:00:00 UTC' -C "$RUNNER_TEMP/mac" -cf - . \
+            | gzip -n > "$RUNNER_TEMP/standalone-darwin-arm64.tar.gz"
+      - name: build twice, the two must be identical
+        run: |
+          set -euo pipefail
+          export RELEASE_URL="https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG"
+          export LINUX="$RUNNER_TEMP/standalone-linux-amd64.tar.gz" WINDOWS="$RUNNER_TEMP/standalone-windows-amd64.zip" DARWIN="$RUNNER_TEMP/standalone-darwin-arm64.tar.gz"
+          bash direct/release.sh "$RUNNER_TEMP/out"; bash direct/release.sh "$RUNNER_TEMP/out2" > /dev/null
+          diff -r "$RUNNER_TEMP/out" "$RUNNER_TEMP/out2" && echo 'two builds: identical'
+          tar -tzf "$RUNNER_TEMP/out/agentic-privacy-direct.tar.gz"
+      - name: publish the prerelease
+        run: |
+          set -euo pipefail
+          gh release create "$TAG" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "$TAG" \
+            --notes "Test build from source $(cat SOURCE-SHA). Not a release: for testing the installers on Solana devnet." "$RUNNER_TEMP"/out/*

@@ -138,13 +138,18 @@ function Invoke-Direct([scriptblock]$body) {
     Write-Note "unexpected error: $($e.Exception.Message) at $($e.InvocationInfo.PositionMessage)"
     if ($ExitExtra) { & $ExitExtra }
     $nx = if ($MONEY_STATE -eq 'none') { "Select-String -Path docs\DIRECT-REFERENCE.md -Pattern 'If something fails' -Context 0,14" } else { D refund }
-    Out-Line ([ordered]@{ ok = $false; step = $STEP; code = 'unknown'; money = $MONEY_STATE; moneyNote = (Get-MoneyNote $MONEY_STATE)
+    if ($SENT_NEXT) { $nx = $SENT_NEXT }   # stopped while a sent transaction was unconfirmed: look before a rerun
+    $mn = if ($SENT_NOTE) { $SENT_NOTE } else { Get-MoneyNote $MONEY_STATE }
+    Out-Line ([ordered]@{ ok = $false; step = $STEP; code = 'unknown'; money = $MONEY_STATE; moneyNote = $mn
         error = (Get-Squash "stopped at: $(if ($LastRun) { $LastRun } else { 'start' }): $($e.Exception.Message)"); next = (Get-Carry $nx) })
     exit 1
   } finally {
     if (-not $LineDone) {   # Ctrl+C (PowerShell runs finally on a stop): coded interrupted, next = the same command
-      Out-Line ([ordered]@{ ok = $false; step = $STEP; code = 'interrupted'; money = $MONEY_STATE; moneyNote = (Get-MoneyNote $MONEY_STATE)
-          error = "stopped during: $(if ($LastRun) { $LastRun } else { 'start' })"; next = (Get-Carry $CMD) })
+      # (but a look at the balances when a sent transaction was not confirmed yet)
+      $nx = if ($SENT_NEXT) { $SENT_NEXT } else { $CMD }
+      $mn = if ($SENT_NOTE) { $SENT_NOTE } else { Get-MoneyNote $MONEY_STATE }
+      Out-Line ([ordered]@{ ok = $false; step = $STEP; code = 'interrupted'; money = $MONEY_STATE; moneyNote = $mn
+          error = "stopped during: $(if ($LastRun) { $LastRun } else { 'start' })"; next = (Get-Carry $nx) })
     }
   }
 }
@@ -580,6 +585,7 @@ function Get-ChainNow {
 # Send-SolTx <keyfile> <signer> <money if it fails after sending> <describe> <kind> <args...>
 # Sets $TX_SIG once confirmed; any failure ends the script coded.
 $script:PREVIEW_CHECK = $false
+$script:SENT_NEXT = ''; $script:SENT_NOTE = ''   # set while a sent transaction is not confirmed yet
 function Send-SolTx([string]$keyFile, [string]$from, [string]$money, [string]$what, [string]$kind, [string[]]$rest) {
   $bh = Get-Rpc getLatestBlockhash '[{"commitment":"confirmed"}]'
   $bhv = if ($bh -and $bh.result) { [string]$bh.result.value.blockhash } else { '' }
@@ -604,21 +610,40 @@ function Send-SolTx([string]$keyFile, [string]$from, [string]$money, [string]$wh
   $sig = Invoke-Ed25519Sign $seed $msg
   [Array]::Clear($seed, 0, $seed.Length); [Array]::Clear($k, 0, $k.Length)
   $tx = [Convert]::ToBase64String((Join-Bytes ([byte[]]@(1)) $sig $msg))
-  Write-Note "+ sendTransaction ($what)"
+  # the signature is known before anything is sent: whatever sendTransaction answers, this is what to look for
+  $script:TX_SIG = ConvertTo-Base58 $sig
+  Write-Note "+ sendTransaction ($what) signature $TX_SIG"
+  # from here until the answer is known, a stop must not say "nothing paid, run it again" (Invoke-Direct reads these)
+  $prev = $MONEY_STATE; $script:MONEY_STATE = $money
+  $script:SENT_NEXT = D fund-request
+  $script:SENT_NOTE = "It is not known whether transaction $TX_SIG landed: read the balances (fund-request.ps1) before you rerun."
   $res = Get-Rpc sendTransaction "[`"$tx`",{`"encoding`":`"base64`",`"preflightCommitment`":`"confirmed`"}]"
-  $script:TX_SIG = if ($res -and $res.result) { [string]$res.result } else { '' }
-  if (-not $TX_SIG) {
-    $err = if ($res) { Get-Squash (ConvertTo-JLine $(if ($res.error) { $res.error } else { $res })) 300 } else { 'no answer' }
-    if (Test-RpcBusy $err) { Fail $E_NETWORK rpc-busy $err ('Start-Sleep -Seconds 30; ' + $CMD) none }
-    Fail $E_OTHER unknown "sendTransaction refused ($what): $err" $CMD none
+  # refused = a parsed JSON-RPC error, nothing else. No reply, a cut connection or an HTML page says nothing about
+  # the transaction: it may have landed, so the signature is polled. "already been processed" means it did land.
+  if ($res -and $res.error) {
+    $err = Get-Squash (ConvertTo-JLine $res.error) 300
+    if ($err -match 'already been processed|AlreadyProcessed') { Write-Note "the RPC already has $TX_SIG; reading its status" }
+    else {
+      $script:MONEY_STATE = $prev; $script:SENT_NEXT = ''; $script:SENT_NOTE = ''
+      if (Test-RpcBusy $err) { Fail $E_NETWORK rpc-busy $err ('Start-Sleep -Seconds 30; ' + $CMD) none }
+      Fail $E_OTHER unknown "sendTransaction refused ($what): $err" $CMD none
+    }
+  } elseif (-not $res -or $res.result -isnot [string]) {
+    Write-Note "sendTransaction gave no usable reply (see above): it may have landed; looking for $TX_SIG"
   }
-  for ($i = 0; $i -lt 30; $i++) {
+  for ($i = 0; $i -lt 30; $i++) {   # a read that fails or is not JSON is only a missed read
     $st = Get-Rpc getSignatureStatuses "[[`"$TX_SIG`"]]"
-    $cs = if ($st -and $st.result -and $st.result.value -and $st.result.value[0]) { [string]$st.result.value[0].confirmationStatus } else { '' }
-    if ($cs -in 'confirmed', 'finalized') { return }
+    $v = if ($st -and $st.result -and $st.result.value) { @($st.result.value)[0] } else { $null }
+    if ($v -and [string]$v.confirmationStatus -in 'confirmed', 'finalized') {
+      if ($null -ne $v.err) {
+        Fail $E_OTHER unknown "transaction $TX_SIG ($what) landed but failed on chain: $(Get-Squash (ConvertTo-JLine $v.err) 200)" $SENT_NEXT none 'Nothing was moved; only the transaction fee was paid.'
+      }
+      $script:MONEY_STATE = $prev; $script:SENT_NEXT = ''; $script:SENT_NOTE = ''
+      return
+    }
     Start-Sleep -Seconds 2
   }
-  Fail $E_OTHER unknown "sent $TX_SIG ($what) but not confirmed within 60 s" (D fund-request) $money 'It is not known whether it landed: read the balances (fund-request.ps1) before you rerun.'
+  Fail $E_OTHER unknown "sent $TX_SIG ($what): not known whether it landed (not confirmed within 60 s)" $SENT_NEXT $money $SENT_NOTE
 }
 
 # --- protocol programs: where each one is after install.ps1 ---

@@ -78,7 +78,7 @@ name; codes with no Path A twin are Path B only:
 | `close-wait`, `not-closing`, `nothing-to-withdraw` | (none: Path A's `settle run` does the wait for you) | refund steps run by hand |
 | `no-session`, `wrong-account`, `usage`, `needs-root`, `tool-missing`, `checksum-mismatch`, `no-device`, `install-failed`, `download-failed`, `build-failed`, `route-failed`, `session-dropped`, `step-failed`, `interrupted`, `sweep-incomplete`, `no-token-account`, `key-unsafe` | (none) | raw CLI and install cases (`no-device`: the daemon instance has no device key; run `sudo sh direct/install.sh`) |
 | `tx-mismatch` | (none) | `fund-device.sh`, `close-all.sh` (the sends this kit builds and signs itself): before signing, `direct/soltx.py check` decodes the built message from its bytes and compares signer, programs, accounts and amounts with the intended send, and `fund-device.sh` also with its preview's payee. Any difference: nothing is signed or sent (W30) |
-| `unsupported-os` | (none: the app runs on every OS) | any script, `build.sh` too, on a host that is not Linux (macOS, Windows): Path B runs on Linux only today. Nothing runs; `next` shows the app (Path A). `VERIFY_ONLY=1 sh direct/build.sh` still cross-builds the Linux files to compare their SHA-256 |
+| `unsupported-os` | (none: the app runs on every OS) | a script on a system it is not for: `direct/*.sh` run on Linux and macOS, `direct/*.ps1` on Windows, `build.sh` on Linux only. Nothing runs; `next` shows this row. The app (Path A, https://github.com/Sentinel-Bluebuilder/agentic-privacy-solana-devnet) covers every system. `VERIFY_ONLY=1 sh direct/build.sh` still cross-builds the Linux files to compare their SHA-256 |
 | `insecure-key`, `keyfile-missing`, `escrow-too-small` | (Path A's `keyfile-mode` is exit 4; Path A has no twin for the other two) | `insecure-key`: with `--yes`, the owner key file has a mode other than 600/400 (a preview only warns, in `warnings[]`); `keyfile-missing`: `KEYFILE=` / `OWNER_KEYFILE=` names no file (the default key is never used instead); `escrow-too-small`: `ESCROW` is below the node's first 100 MB block. Nothing is signed in any of them |
 | `escrow-below-minimum` | (none) | `connect.sh`: the daemon refused the channel open ("channel escrow below node minimum") before any deposit; money `none`, and the node routes connect.sh added are removed. `next`: `env -u ESCROW sh direct/connect.sh` (W77) |
 | `unsupported-arch` | (none: the apps ship x64 Linux/Windows and Apple silicon macOS) | `install`: the standalone bundle has no build for this CPU (today: linux-amd64, windows-amd64, darwin-arm64); exit 3, money `none`; `next` names the app for this OS |
@@ -402,11 +402,14 @@ Worked examples in Go and TypeScript (read, open channel, close channel): [`buil
   `WatchSession`, `ListSessions`, `ListChannels` and `ListTickets`
   ([`daemon.proto`](https://github.com/sentinel-official/sentinel-solana/blob/26de52407c5b722cfecad1772dcbeefd984ef6d0/sentinel-go-sdk/daemon/v1/daemon.proto)).
 
-## Windows (Windows 11 x64, 2026-11-20): runs, but the tunnel is not routed (gap W-1)
+## Windows by hand with the upstream daemon (Windows 11 x64, 2026-11-20): the tunnel is not routed (gap W-1)
+
+This section is about building the unpatched upstream daemon yourself. The `direct/*.ps1` scripts use the patched
+daemon from the Windows bundle instead; what is proven with them is in [PROOF.md](PROOF.md).
 
 **Status: not proven.** Every step below works on Windows, from build to close start. But traffic does
-not go through the tunnel: during the session, the exit IP was the machine's own IP. The direct/ scripts
-are Linux-only. What was proven, on upstream 26de5240: the session went active on `dvpn-c1`, but the exit IP stayed the VM's own, and the daemon installed no route through `dvpn-c1`.
+not go through the tunnel: during the session, the exit IP was the machine's own IP.
+What was proven, on upstream 26de5240: the session went active on `dvpn-c1`, but the exit IP stayed the VM's own, and the daemon installed no route through `dvpn-c1`.
 
 Build (Go 1.27.3; `make` is not needed):
 

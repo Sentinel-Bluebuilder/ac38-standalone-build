@@ -421,11 +421,11 @@ case $(uname -s) in
   Linux) ;;
   Darwin)
     [ -f "$LIB_DIR/macos/platform.sh" ] || fail "$E_OTHER" unsupported-os \
-      "this host is macOS but $LIB_DIR/macos/platform.sh is missing; nothing was run" "git status direct/macos" none
+      "this host is macOS but $LIB_DIR/macos/platform.sh is missing: unpack the release again; nothing was run" "ls -l direct" none
     . "$LIB_DIR/macos/platform.sh" ;;
   *) fail "$E_OTHER" unsupported-os \
-       "this host is $(uname -s): Path B (direct/) runs on Linux and macOS; nothing was run. Use the app (Path A)" \
-       "grep -n -A6 'Two paths' AGENTS.md" none ;;
+       "this host is $(uname -s): Path B (direct/) runs on Linux and macOS; nothing was run. Use the app (Path A): https://github.com/Sentinel-Bluebuilder/agentic-privacy-solana-devnet" \
+       "grep -n unsupported-os docs/DIRECT-REFERENCE.md" none ;;
 esac
 plat_paths
 
@@ -794,18 +794,21 @@ sol_send() {
   SENT_NEXT="sh direct/fund-request.sh"
   SENT_NOTE="It is not known whether transaction $TX_SIG landed: read the balances (sh direct/fund-request.sh) before you rerun."
   ss_res=$(sol_rpc "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"sendTransaction\",\"params\":[\"$ss_tx\",{\"encoding\":\"base64\",\"preflightCommitment\":\"confirmed\"}]}") || ss_res=""
-  # refused = a parsed JSON-RPC error, nothing else. No reply, a cut connection or an HTML page says nothing about
-  # the transaction: it may have landed, so the signature is polled. "already been processed" means it did land.
+  # refused (money none) = only a JSON-RPC error code that proves the node never passed the transaction on: -32002
+  # (preflight), -32600/-32601/-32602 (bad request), 429 (rate limit). By .code, never by words in the text. Anything
+  # else (no reply, a cut connection, an HTML page, -32603 or a gateway's own error) says nothing about the
+  # transaction: it may have landed, so its signature is polled. "already been processed" means it did land.
   ss_err=$(printf '%s' "$ss_res" | jq -c 'if type == "object" then (.error // empty) else empty end' 2>/dev/null | cut -c1-300) || ss_err=""
-  case $ss_err in
-    "") printf '%s' "$ss_res" | jq -e 'type == "object" and (.result | type == "string")' >/dev/null 2>&1 \
-          || echo "sendTransaction gave no usable reply ($(printf '%s' "${ss_res:-no reply}" | tr '\n' ' ' | cut -c1-120)): it may have landed; looking for $TX_SIG" >&2 ;;
-    *"already been processed"*|*AlreadyProcessed*) echo "the RPC already has $TX_SIG; reading its status" >&2 ;;
-    *) MONEY_STATE=$ss_prev; SENT_NEXT=""; SENT_NOTE=""
-       case $ss_err in
-         *"429"*|*"Too Many"*) fail "$E_NETWORK" rpc-busy "$ss_err" "sleep 30 && $CMD" none ;;
-         *) fail "$E_OTHER" unknown "sendTransaction refused ($ss_what): $ss_err" "$CMD" none ;;
-       esac ;;
+  ss_code=$(printf '%s' "$ss_res" | jq -r '.error | objects | .code // empty' 2>/dev/null) || ss_code=""
+  case $ss_err in *"already been processed"*|*AlreadyProcessed*) ss_code=landed ;; esac
+  case $ss_code in
+    429|-32002|-32600|-32601|-32602)
+      MONEY_STATE=$ss_prev; SENT_NEXT=""; SENT_NOTE=""
+      [ "$ss_code" != 429 ] || fail "$E_NETWORK" rpc-busy "$ss_err" "sleep 30 && $CMD" none
+      fail "$E_OTHER" unknown "sendTransaction refused ($ss_what): $ss_err" "$CMD" none ;;
+    landed) echo "the RPC already has $TX_SIG; reading its status" >&2 ;;
+    *) printf '%s' "$ss_res" | jq -e 'type == "object" and (.result | type == "string")' >/dev/null 2>&1 \
+         || echo "sendTransaction gave no usable reply ($(printf '%s' "${ss_res:-no reply}" | tr '\n' ' ' | cut -c1-120)): it may have landed; looking for $TX_SIG" >&2 ;;
   esac
   ss_i=0
   while [ $ss_i -lt 30 ]; do

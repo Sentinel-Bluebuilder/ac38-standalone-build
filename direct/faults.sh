@@ -168,7 +168,7 @@ for a in "$@"; do
   case $a in
     *sendTransaction*) [ -z "${FX_CURL_SEND_LOST:-}" ] || { : > "${FX_CURL_SEND_LOST}"; exit 28; }   # curl's timeout, no body
                        [ -n "${FX_CURL_SEND:-}" ] && { printf '%s\n' "$FX_CURL_SEND"; exit 0; }
-                       echo '{"error":{"message":"faults shim: send blocked"}}'; exit 0 ;;
+                       echo '{"error":{"code":-32002,"message":"faults shim: send blocked"}}'; exit 0 ;;
     *getTokenAccountsByOwner*) [ -n "${FX_CURL_TACCTS:-}" ] && { printf '%s\n' "$FX_CURL_TACCTS"; exit 0; } ;;
     *getSignatureStatuses*) [ -n "${FX_CURL_STATUS:-}" ] && { printf '%s\n' "$FX_CURL_STATUS"; exit 0; } ;;
     *api.ipify.org*|*ifconfig.me*) [ -n "${FX_IPIFY:-}" ] && { printf '%s\n' "$FX_IPIFY"; exit 0; } ;;   # both IP echoes: an error page, not an IP
@@ -460,6 +460,10 @@ sent() { # sent <case> <want money> <error must contain> <env...>: a fund-device
 NOSTATUS='{"result":{"value":[null]}}'
 sent send-empty-reply unclear 'not known whether it landed' FX_CURL_SEND_LOST="$FX/lost" FX_CURL_STATUS="$NOSTATUS"
 sent send-html-reply  unclear 'not known whether it landed' FX_CURL_SEND='<html><body>502 Bad Gateway</body></html>' FX_CURL_STATUS='<html>502</html>'
+# an error that does not prove a refusal is polled too; "4290" in its text is not a 429
+E32603='{"error":{"code":-32603,"message":"Internal error: upstream timeout at slot 4290"}}'
+sent send-32603-unknown unclear 'not known whether it landed' FX_CURL_SEND="$E32603" FX_CURL_STATUS="$NOSTATUS"
+ok_case send-32603-landed 0 'it may have landed' FX_CURL_SEND="$E32603" FX_CURL_STATUS='{"result":{"value":[{"confirmationStatus":"confirmed","err":null}]}}' sh direct/fund-device.sh --sol 0.001 --yes
 sent send-failed-chain none   'landed but failed on chain'  FX_CURL_SEND_LOST="$FX/lost" FX_CURL_STATUS='{"result":{"value":[{"confirmationStatus":"confirmed","err":{"InstructionError":[0,{"Custom":1}]}}]}}'
 ok_case send-lost-landed 0 'it may have landed' FX_CURL_SEND_LOST="$FX/lost" FX_CURL_STATUS='{"result":{"value":[{"confirmationStatus":"confirmed","err":null}]}}' sh direct/fund-device.sh --sol 0.001 --yes
 

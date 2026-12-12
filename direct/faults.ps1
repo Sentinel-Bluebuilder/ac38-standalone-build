@@ -27,8 +27,8 @@ $repo = Split-Path -Parent $PSScriptRoot
 Set-Location -LiteralPath $repo
 $DOC = 'docs\DIRECT-REFERENCE.md'
 if (-not (Test-Path -LiteralPath $DOC)) {
-  [Console]::Error.WriteLine('run from the repo root (docs\DIRECT-REFERENCE.md not found)')
-  [Console]::Out.WriteLine('{"ok":false,"step":"faults","code":"usage","money":"none","moneyNote":"Nothing was paid.","error":"docs\\DIRECT-REFERENCE.md not found: run from the repo root; no case has run","next":"Set-Location (git rev-parse --show-toplevel); powershell -NoProfile -ExecutionPolicy Bypass -File direct\\faults.ps1"}')
+  [Console]::Error.WriteLine('docs\DIRECT-REFERENCE.md not found next to direct\: this copy is incomplete')
+  [Console]::Out.WriteLine('{"ok":false,"step":"faults","code":"usage","money":"none","moneyNote":"Nothing was paid.","error":"docs\\DIRECT-REFERENCE.md not found next to direct\\: this copy is incomplete; no case has run","next":"Get-ChildItem -Name"}')
   exit 3
 }
 . (Join-Path $PSScriptRoot 'soltx.ps1')
@@ -162,6 +162,8 @@ if ($env:FX_MATCH -and $all -like "*$($env:FX_MATCH)*") {
 $shimCurl = @'
 $all = $args -join ' '; $body = ''
 foreach ($a in $args) { if ("$a".StartsWith('@') -and (Test-Path -LiteralPath "$a".Substring(1))) { $body = [System.IO.File]::ReadAllText("$a".Substring(1)) } }
+if ($body -match 'sendTransaction' -and $env:FX_CURL_SEND_LOST) { exit 28 }   # curl's timeout: no body
+if ($body -match 'getTokenAccountsByOwner' -and $env:FX_CURL_TACCTS) { [Console]::Out.WriteLine($env:FX_CURL_TACCTS); exit 0 }
 if ($body -match 'sendTransaction') { if ($env:FX_CURL_SEND) { [Console]::Out.WriteLine($env:FX_CURL_SEND) } else { [Console]::Out.WriteLine('{"error":{"message":"faults shim: send blocked"}}') }; exit 0 }
 if ($body -match 'getSignatureStatuses' -and $env:FX_CURL_STATUS) { [Console]::Out.WriteLine($env:FX_CURL_STATUS); exit 0 }
 if ($all -match 'ipify|ifconfig\.me' -and $env:FX_IPIFY) { [Console]::Out.WriteLine($env:FX_IPIFY); exit 0 }
@@ -279,6 +281,7 @@ function Invoke-Fx([hashtable]$envs, [string]$script, [string[]]$a = @()) {
     $psi.FileName = $psExe
     $psi.Arguments = (@('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "direct\$script.ps1") + $a | ForEach-Object { if ("$_" -match '[\s"]' -or "$_" -eq '') { '"' + ("$_" -replace '"', '\"') + '"' } else { "$_" } }) -join ' '
     $psi.UseShellExecute = $false; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true; $psi.WorkingDirectory = $repo
+    foreach ($k in $envs.Keys) { if ([string]$envs[$k] -ceq '<empty>') { $psi.EnvironmentVariables[$k] = '' } }   # set but empty
     $p = [System.Diagnostics.Process]::Start($psi)
     $et = $p.StandardError.ReadToEndAsync(); $out = $p.StandardOutput.ReadToEnd(); $p.WaitForExit()
     $last = @($out -split "`r?`n" | Where-Object { $_.Trim() }) | Select-Object -Last 1
@@ -428,6 +431,21 @@ if (Test-Need rpc-429-send funded) { [void](Fx rpc-429-send rpc-busy @{ FX_CURL_
 if (Test-Need send-refused funded) { [void](Fx send-refused unknown @{ FX_CURL_SEND = '{"error":{"code":-32002,"message":"Transaction simulation failed"}}' } fund-device @('--sol', '0.001', '--yes')) }
 if (Test-Need tx-mismatch funded) { [void](Fx tx-mismatch tx-mismatch @{ FX_TAMPER = '1' } fund-device @('--sol', '0.001', '--yes')) }
 if (Test-Need send-unconfirmed funded) { [void](Fx send-unconfirmed unknown @{ FX_CURL_SEND = '{"result":"FaultsShimSignature1111111111111111111111111"}'; FX_CURL_STATUS = '{"result":{"value":[null]}}' } fund-device @('--sol', '0.001', '--yes')) }
+# a lost answer to sendTransaction is not a refusal: the transaction may have landed, so never "money none, rerun"
+function Sent([string]$name, [string]$wantMoney, [string]$text, [hashtable]$envs) {   # a fund-device send that ends unknown
+  if (-not (Test-Need $name funded)) { return }
+  $r = Fx $name unknown $envs fund-device @('--sol', '0.001', '--yes')
+  $why = ''; $nx = Read-Field $r.last next
+  if ((Read-Field $r.last money) -ne $wantMoney) { $why += " money is not $wantMoney;" }
+  if (-not (Read-Field $r.last error).Contains($text)) { $why += " error lacks '$text';" }
+  if (-not $nx -or $nx -match 'fund-device') { $why += ' next is a resend;' }
+  Add-Result "$name-money" $why "money=$wantMoney, next is not a resend"
+}
+$noStatus = '{"result":{"value":[null]}}'
+Sent send-empty-reply unclear 'not known whether it landed' @{ FX_CURL_SEND_LOST = '1'; FX_CURL_STATUS = $noStatus }
+Sent send-html-reply unclear 'not known whether it landed' @{ FX_CURL_SEND = '<html><body>502 Bad Gateway</body></html>'; FX_CURL_STATUS = '<html>502</html>' }
+Sent send-failed-chain none 'landed but failed on chain' @{ FX_CURL_SEND_LOST = '1'; FX_CURL_STATUS = '{"result":{"value":[{"confirmationStatus":"confirmed","err":{"InstructionError":[0,{"Custom":1}]}}]}}' }
+if (Test-Need send-lost-landed funded) { [void](OkCase send-lost-landed 0 'it may have landed' @{ FX_CURL_SEND_LOST = '1'; FX_CURL_STATUS = '{"result":{"value":[{"confirmationStatus":"confirmed","err":null}]}}' } fund-device @('--sol', '0.001', '--yes')) }
 # W30 offline: the message soltx.ps1 built passes its own check and fails one amount or recipient off (sol and token)
 $kp = New-Object byte[] 32; [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($kp)
 $W30S = ConvertTo-Base58 (Get-Ed25519Public $kp); $BH = '11111111111111111111111111111111'
@@ -481,6 +499,10 @@ $CH_OPEN = '2' + ('1' * 42); $CH_DUE = '3' + ('1' * 42)
 $FX_REFUND_CH = "[{`"address`":`"$CH_OPEN`",`"value`":{`"status`":0,`"escrow`":2000,`"redeemed`":0,`"close_started_at`":0}},{`"address`":`"$CH_DUE`",`"value`":{`"status`":1,`"escrow`":1000000,`"redeemed`":12,`"close_started_at`":1}}]"
 Pv payees-refund { param($j) @($j.payees | Where-Object { $_.role -eq 'refund' -and $_.payer -eq 'program' -and $_.baseUnits -eq 999988 }).Count -and @($j.payees | Where-Object { $_.lamports -eq 2169160 }).Count -and $j.feeLamports -ge 15000 -and $j.rentLamports -eq 0 } @{ FX_MATCH = 'channel search'; FX_OUT = $FX_REFUND_CH } refund
 if (Test-Need payees-close-all funded) { Pv payees-close-all { param($j) @($j.payees | Where-Object { $_.role -eq 'transfer' -and $_.to -eq $HOLDER }).Count -ge 1 -and $j.feeLamports -ge 5000 } $none close-all @('--to', $HOLDER) }
+# two tDVPN token accounts on the owner: the preview sends both balances and both rents
+$fxTa = '{"pubkey":"FaultsShimTokenAccount%N","account":{"owner":"TokenProgram","lamports":%L,"data":{"parsed":{"info":{"tokenAmount":{"amount":"%A","decimals":6}}}}}}'
+$fxTas = '{"result":{"value":[' + $fxTa.Replace('%N', '1').Replace('%L', '2000').Replace('%A', '1000000') + ',' + $fxTa.Replace('%N', '2').Replace('%L', '3000').Replace('%A', '2000000') + ']}}'
+if (Test-Need close-all-2-accounts funded) { Pv close-all-2-accounts { param($j) @($j.payees | Where-Object { $_.role -eq 'transfer' -and $_.to -eq $HOLDER -and $_.baseUnits -eq 3000000 -and $_.lamports -eq 5000 }).Count -eq 1 } @{ FX_CURL_TACCTS = $fxTas } close-all @('--to', $HOLDER) }
 
 # --- sessions and tunnel ---
 if (Test-Need already-connected funded) { [void](OkCase already-connected 0 '' @{ FX_MATCH = 'client sessions'; FX_OUT = "{`"sessions`":[{`"id`":`"fx-1`",`"status`":`"active`",`"node`":`"$NO_TA`",`"channel`":`"$NO_TA`",`"service`":`"wireguard`"}]}" } connect) }
@@ -536,6 +558,14 @@ Compress-Archive -Path "$bdl\*" -DestinationPath "$rel\standalone-windows-amd64.
 [void](Fx checksum-bundle checksum-mismatch @{ BUNDLE_URL = 'https://fx.invalid'; FX_REL = $rel } install)
 [System.IO.File]::WriteAllText("$rel\SHA256SUMS", ('1' * 64) + "  standalone-linux-amd64.tar.gz`n")
 [void](Fx release-lists-none checksum-mismatch @{ BUNDLE_URL = 'https://fx.invalid'; FX_REL = $rel } install)
+# BUNDLE_SUMS_SHA256: another hash refuses the downloaded SHA256SUMS; the right hash gets past that check (here to
+# "lists no single"), and both errors carry checksum-mismatch, so the error text tells them apart
+$r = Fx bundle-pin-mismatch checksum-mismatch @{ BUNDLE_URL = 'https://fx.invalid'; FX_REL = $rel; BUNDLE_SUMS_SHA256 = ('0' * 64) } install
+Add-Result bundle-pin-mismatch-text $(if ((Read-Field $r.last error) -match 'not BUNDLE_SUMS_SHA256') { '' } else { ' refused for another reason' }) (Read-Field $r.last error)
+$r = Fx bundle-pin-empty checksum-mismatch @{ BUNDLE_URL = 'https://fx.invalid'; FX_REL = $rel; BUNDLE_SUMS_SHA256 = '<empty>' } install
+Add-Result bundle-pin-empty-text $(if ((Read-Field $r.last error) -match 'not BUNDLE_SUMS_SHA256=;') { '' } else { ' refused for another reason' }) (Read-Field $r.last error)
+$r = Fx bundle-pin-right checksum-mismatch @{ BUNDLE_URL = 'https://fx.invalid'; FX_REL = $rel; BUNDLE_SUMS_SHA256 = (Get-FileHash -Algorithm SHA256 -LiteralPath "$rel\SHA256SUMS").Hash } install
+Add-Result bundle-pin-right-text $(if ((Read-Field $r.last error) -match 'lists no single') { '' } else { ' the right hash did not pass' }) (Read-Field $r.last error)
 [void](Fx bundle-url-http usage @{ BUNDLE_URL = 'http://fx.invalid' } install)
 [void](Fx release-404 download-failed @{ BUNDLE_URL = 'https://fx.invalid/none'; FX_REL = $rel } install)
 Copy-Item -LiteralPath $OWNER_KEY -Destination "$FX\k-same.json"
