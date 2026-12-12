@@ -701,6 +701,29 @@ cl  cl-timeout-none      rpc-unavailable    none    'context deadline exceeded'
 cl  cl-timeout-unclear   rpc-unavailable    unclear 'context deadline exceeded'
 cl  cl-unknown-none      unknown            none    'something nobody has seen'
 cl  cl-unknown-unclear   unknown            unclear 'something nobody has seen'
+# a number inside an amount is not a program error, and a deposit already known is never talked away (S14)
+clm() { # clm <case> <code> <money in> <money out> <error text>
+  cl "$1" "$2" "$3" "$5"
+  if [ "$(printf '%s\n' "$out" | tail -1 | jq -r '.money // empty' 2>/dev/null)" = "$4" ]; then PASS=$((PASS + 1)); v=PASS; else FAILN=$((FAILN + 1)); v=FAIL; fi
+  printf '%-22s money %s -> %s | %s\n' "$1-money" "$3" "$4" "$v" | tee -a "$LOG"
+}
+clm cl-amount-unclear    unknown            unclear unclear 'opening session: escrow 16000000 of 20060012 base units, node answered 500'
+clm cl-amount-429        unknown            unclear unclear 'opening session: escrow 14290000 base units, node answered 500'
+clm cl-429-in-signature  unknown            unclear unclear 'transaction 5h429Kq429XyZ outcome unknown'
+clm cl-indeterminate     unknown            unclear unclear 'indeterminate: transaction 5hKqXyZ sent; last poll: Code: (int) 429'
+clm cl-indeterminate-none unknown           none    unclear 'transaction 5h429KqXyZ: outcome is indeterminate: context deadline exceeded'
+clm cl-429-json          rpc-busy           unclear unclear 'rpc answered {"code":429,"message":"slow down"}'
+clm cl-http-401          unknown            unclear unclear 'Post "https://rpc.example": 401 Unauthorized'
+clm cl-go-unauthorized   device-permission  unclear none    'calling daemon: opening channel: Unauthorized (6000): signer is not the owner'
+clm cl-go-node-stale     node-stale         unclear none    'NodeNotLive (6016): listing is older than 24 h'
+clm cl-go-401            unknown            unclear unclear 'Unauthorized (401): bad api key'
+clm cl-port-in-parens    unknown            unclear unclear 'opening session: port (6000): no answer'
+clm cl-hex-code          device-permission  unclear none    'Transaction simulation failed: Error processing Instruction 1: custom program error: 0x1770'
+clm cl-custom-json       spending-limit     unclear none    'simulate: error {"InstructionError":[1,{"Custom":6024}]}'
+clm cl-custom-go         spending-limit     unclear none    'Err: map[InstructionError: [(json.Number) (len=1) "1", map[string]interface {}) { "Custom": (json.Number) (len=4) "6024" }]'
+clm cl-keeps-open        node-stale         open    open    'Error Code: NodeNotLive. Error Number: 6016'
+clm cl-keeps-refund      session-active     refund  refund  'calling daemon: a session is already active'
+clm cl-node-text-unclear node-gone          unclear unclear 'opening session: node not found'
 
 # ─── live: is update-grant --allowance absolute? (the spending-limit next relies on it) ───
 OWNER=$($REAL_DVPN key show owner | jq -r .public_key)

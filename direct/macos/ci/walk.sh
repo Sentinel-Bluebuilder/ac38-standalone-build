@@ -107,6 +107,29 @@ else
   echo "rpc: public devnet RPC (no RPC_URL secret)" >> "$EV/rpc.txt"
 fi
 
+SVC=system/co.sentinel.direct.sentinel-dvpnd.c1
+SVC_LOG=/Library/Logs/SentinelDirect/dvpnd-c1.log
+# daemon_state <name>: what launchd and the daemon's own log say now (the runner, and the log, are gone after the job)
+daemon_state() {
+  {
+    echo "## launchd"; sudo launchctl print "$SVC" 2>&1 | grep -E 'state =|last exit|runs =|pid =|Could not find'
+    echo "## socket"; sudo ls -l "/Library/Application Support/sentinel-dvpn/c1/daemon.sock" 2>&1
+    echo "## config"; sudo ls -l "/Library/Application Support/sentinel-dvpn/c1/config.toml" 2>&1
+    echo "## log (last 120 lines)"; sudo tail -n 120 "$SVC_LOG" 2>&1
+  } > "$EV/daemon-$1.txt"
+}
+
+# checks: start the daemon once with this config. Without a grant it must stop at its grant check; stopping earlier is
+# a config or RPC fault, seen here before a paid run. Signs nothing.
+if [ "$RC" = 0 ] && [ "$MODE" = checks ]; then
+  SD=/Library/SentinelDirect
+  sudo env PATH="$SD/bin:$SD/tools:$SD/v2ray:$SD/xray:$SD/hysteria2:/usr/bin:/bin:/usr/sbin:/sbin" \
+    "$SD/bin/sentinel-dvpnd" doctor --instance c1 > "$EV/doctor.txt" 2>&1 || echo "doctor exit $? (expected before the grant exists)" >> "$EV/doctor.txt"
+  sudo launchctl bootstrap system /Library/LaunchDaemons/co.sentinel.direct.sentinel-dvpnd.c1.plist 2>&1 | tee -a "$EV/doctor.txt" >&2
+  sleep 30
+  daemon_state checks
+fi
+
 # a failed try that a later try of the same step replaced does not count: its number goes here
 SUPERSEDED=" "
 transient() { case $1 in rpc-busy|rpc-unavailable) return 0 ;; esac; return 1; }
@@ -117,6 +140,7 @@ connect_cell() {
   while :; do
     step "connect-$p$([ $t = 1 ] || echo "-try$t")" 1 env PROTOCOL="$p" NODE="${NODE:-}" ESCROW="$WALK_ESCROW" ALLOWANCE="$WALK_ALLOWANCE" MAX_PRICE="$WALK_MAX_PRICE" sh direct/connect.sh --yes
     [ "$RC" != 0 ] || return 0
+    daemon_state "connect-$p-$t"
     c=$(printf '%s' "$LAST" | jq -r '.code // ""' 2>/dev/null) || c=""
     m=$(printf '%s' "$LAST" | jq -r '.money // ""' 2>/dev/null) || m=""
     transient "$c" && [ "$m" = none ] && [ $t -lt 3 ] || return 0

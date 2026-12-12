@@ -49,7 +49,8 @@ permissions:
   actions: read   # download an artifact of another run in this repo
 
 concurrency:
-  group: macos-walk   # one wallet: never two runs at once
+  # one wallet: never two money runs at once. checks signs nothing, so it may run beside one
+  group: macos-walk-${{ inputs.jobs == 'checks' && 'checks' || 'money' }}
   cancel-in-progress: false
 
 env:
@@ -62,10 +63,17 @@ jobs:
     timeout-minutes: 40
     env:
       EV: ${{ github.workspace }}/evidence-checks
+      RPC_URL: ${{ secrets.WALK_RPC_URL }}   # as in walk: masked, and scrubbed before the upload
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      # GitHub masks only the whole secret: mask the wss form and the bare api-key too, before anything can print
+      # them, and prove the redaction on a dummy value before the secret is used
+      - name: mask the RPC secret's forms, self-test the redaction
+        run: |
+          python3 -I direct/macos/ci/redact.py --mask
+          python3 -I direct/macos/ci/redact.py --self-test
       # the runner context is not available in a job-level env: (GitHub rejects the whole file); set it here
       - name: paths
         run: echo "KEYFILE=$RUNNER_TEMP/walk-key/owner.json" >> "$GITHUB_ENV"
@@ -95,9 +103,6 @@ jobs:
         run: |
           if [ -z "$BUNDLE_URL_IN" ]; then export BUNDLE_DIR="$RUNNER_TEMP/bundle"; else export BUNDLE_URL="$BUNDLE_URL_IN"; fi
           MODE=checks /bin/bash direct/macos/ci/walk.sh
-      - name: summary
-        if: always()
-        run: cat "$EV/RESULT.md" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || echo 'no RESULT.md' >> "$GITHUB_STEP_SUMMARY"
       - name: delete the key (always)
         if: always()
         run: |
@@ -105,8 +110,19 @@ jobs:
           rm -P "$KEYFILE" 2>/dev/null || rm -f "$KEYFILE"
           rm -P "$HOME/.sentinel-dvpn/keys/owner.json" 2>/dev/null || echo 'no owner key copy in HOME'
           [ ! -e "$KEYFILE" ] && echo 'key file deleted'
-      - uses: actions/upload-artifact@v4
+      # Artifacts here are PUBLIC and GitHub masks only the logs, not artifact files: replace the RPC secret (the
+      # https and wss forms, and its api-key value) in every evidence file, then fail closed if any trace is left.
+      - name: scrub the RPC secret from the evidence (always)
+        id: scrub
         if: always()
+        run: |
+          rc=0; python3 -I direct/macos/ci/redact.py "$EV" || rc=$?
+          [ "$rc" = 0 ] || { echo "::error::redaction failed (exit $rc): deleting the evidence, nothing is published"; rm -rf "$EV"; exit 1; }
+      - name: summary
+        if: always() && steps.scrub.outcome == 'success'
+        run: cat "$EV/RESULT.md" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || echo 'no RESULT.md' >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.scrub.outcome == 'success'
         with:
           name: standalone-macos-checks-evidence
           path: ${{ github.workspace }}/evidence-checks
@@ -116,7 +132,8 @@ jobs:
   walk:
     needs: checks
     # after checks passed, or alone (jobs=walk); never after a failed checks job
-    if: always() && inputs.jobs != 'checks' && (needs.checks.result == 'success' || needs.checks.result == 'skipped')
+    # !cancelled(), not always(): a job-level always() makes GitHub ignore a cancel. The always() steps still run on one
+    if: ${{ !cancelled() && inputs.jobs != 'checks' && (needs.checks.result == 'success' || needs.checks.result == 'skipped') }}
     runs-on: macos-15
     timeout-minutes: 300
     env:

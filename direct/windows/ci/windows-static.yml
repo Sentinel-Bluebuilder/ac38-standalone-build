@@ -1,7 +1,8 @@
 # direct/windows/ci/windows-static.yml: the Windows standalone static proof
 # Installed as .github/workflows/windows-static.yml in the run repo, next to the whole direct/ tree and docs/DIRECT-REFERENCE.md.
 # No secret, no money: parse + ASCII of every .ps1, soltx RFC 8032 test 1, install.ps1 from the bundle, the daemon's
-# doctor rows for all 6 protocols, faults.ps1 (every send blocked by its shims).
+# doctor rows for all 6 protocols, faults.ps1 (every send blocked by its shims), the MCP server's previews over stdio.
+# Job mcp-unit (Linux): the MCP server's unit tests, with a fake spawn.
 # The bundle comes from EITHER a workflow artifact of this repo (bundle_run_id + bundle_artifact) OR a release
 # directory URL (bundle_url: SHA256SUMS + standalone-windows-amd64.zip).
 name: windows-static
@@ -24,6 +25,18 @@ permissions:
   actions: read   # download an artifact of another run in this repo
 
 jobs:
+  mcp-unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: unit tests
+        run: |
+          [ -f mcp/server.test.js ] || { echo "::error::mcp/server.test.js is not in this repo: the unit tests did not run"; exit 1; }
+          node --version
+          node --test mcp/server.test.js
   static:
     runs-on: windows-2022
     timeout-minutes: 60

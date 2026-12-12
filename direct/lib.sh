@@ -494,58 +494,68 @@ confirm() {
 
 # ─── upstream error -> code / exit / money / next ───
 # classify <error text> <money class if the outcome is not known: none|open|unclear|refund>
-# A program error or a failed simulation is all-or-nothing: no tDVPN moved, so money = none.
-# A daemon / network / unknown error after the command may have reached the chain keeps $m.
+# A program error, a failed simulation or a refusal before sending proves that this call moved no tDVPN: unclear
+# becomes none ($z). A deposit the caller already knows about (open, refund) is never talked away. Any other error
+# keeps $m. Program errors are matched by number only where one is printed as such (prog_code), never as digits
+# somewhere in the text: "escrow 16000000" is not error 6000.
 classify() {
   t=$1; m=${2:-none}
   # money not known: refund.sh's preview lists every channel that holds a deposit and what it would do
   CHECK="sh direct/refund.sh"
-  case $t in
+  case $m in open|refund) z=$m; xu=$E_OTHER ;; *) z=none; xu=$E_USAGE ;; esac   # exit 3 only with money none
+  if is_rpc_busy "$t"; then busy=busy; else busy=""; fi
+  case "#$(prog_code "$t")#$busy# $t" in
+    *[Ii]ndeterminate*)   # the SDK sent the transaction and could not learn its fate: never none, never a rerun
+      [ "$m" != none ] || m=unclear
+      fail "$E_OTHER" unknown "$t" "$CHECK" "$m" ;;
     *InvalidAccountForFee*)
-      fail "$E_OTHER" device-sol "$t" "sh direct/fund-device.sh --sol 0.02 --yes && $CMD" none ;;
+      fail "$E_OTHER" device-sol "$t" "sh direct/fund-device.sh --sol 0.02 --yes && $CMD" "$z" ;;
     *"insufficient lamports"*|*"insufficient funds"*)
-      fail "$E_OPERATOR" not-funded "$t" "sh direct/fund-request.sh" none ;;
-    *6024*|*AmountExceedsAllowance*)
-      fail "$E_OPERATOR" spending-limit "$t" "$(raise_cap_cmd)" none ;;
-    *6045*|*GrantExpired*|*6046*|*PermissionNotGranted*|*6047*|*GrantTargetMismatch*|*6000*|*Unauthorized*)
-      fail "$E_OTHER" device-permission "$t" "sh direct/refund.sh --revoke --yes && sh direct/connect.sh --yes" none ;;
-    *6001*|*OperationPaused*)
-      fail "$E_OTHER" service-down "$t" "sentinel-dvpn program status" none ;;
-    *6015*|*NodeNotListed*|*6042*|*NodeReopened*)
-      fail "$E_OTHER" node-gone "$t" "env -u NODE sh direct/connect.sh" none ;;
-    *6016*|*NodeNotLive*)
-      fail "$E_OTHER" node-stale "$t" "env -u NODE sh direct/connect.sh" none ;;
-    *6017*|*NodePriceChanged*)
-      fail "$E_OTHER" price-changed "$t" "$CMD" none ;;
-    *6035*|*GraceNotElapsed*)
+      fail "$E_OPERATOR" not-funded "$t" "sh direct/fund-request.sh" "$z" ;;
+    "#6024#"*|*AmountExceedsAllowance*)
+      fail "$E_OPERATOR" spending-limit "$t" "$(raise_cap_cmd)" "$z" ;;
+    "#6045#"*|*GrantExpired*|"#6046#"*|*PermissionNotGranted*|"#6047#"*|*GrantTargetMismatch*|"#6000#"*|*"Error Code: Unauthorized"*)
+      fail "$E_OTHER" device-permission "$t" "sh direct/refund.sh --revoke --yes && sh direct/connect.sh --yes" "$z" ;;
+    "#6001#"*|*OperationPaused*)
+      fail "$E_OTHER" service-down "$t" "sentinel-dvpn program status" "$z" ;;
+    "#6015#"*|*NodeNotListed*|"#6042#"*|*NodeReopened*)
+      fail "$E_OTHER" node-gone "$t" "env -u NODE sh direct/connect.sh" "$z" ;;
+    "#6016#"*|*NodeNotLive*)
+      fail "$E_OTHER" node-stale "$t" "env -u NODE sh direct/connect.sh" "$z" ;;
+    "#6017#"*|*NodePriceChanged*)
+      fail "$E_OTHER" price-changed "$t" "$CMD" "$z" ;;
+    "#6035#"*|*GraceNotElapsed*)
       fail "$E_OTHER" close-wait "$t" "sh direct/refund.sh" refund ;;
-    *6033*|*ChannelNotClosing*)
+    "#6033#"*|*ChannelNotClosing*)
       fail "$E_OTHER" not-closing "$t" "sh direct/refund.sh --yes" refund ;;
-    *6032*|*ChannelNotOpen*)
+    "#6032#"*|*ChannelNotOpen*)
       fail "$E_OTHER" deposit-unusable "$t" "sh direct/connect.sh --yes" refund ;;
-    *6023*|*BalanceZero*)
+    "#6023#"*|*BalanceZero*)
       fail "$E_OTHER" nothing-to-withdraw "$t" "sh direct/refund.sh" refund ;;
     *"escrow below node minimum"*)   # W77: the daemon refused before any deposit: nothing was sent
-      fail "$E_USAGE" escrow-below-minimum "$t" "env -u ESCROW sh direct/connect.sh" none ;;
+      fail "$xu" escrow-below-minimum "$t" "env -u ESCROW sh direct/connect.sh" "$z" ;;
     *"binary not found"*|*"missing on PATH"*|*"executable file not found"*)   # go-sdk ErrBinaryNotFound / preflight
       if [ "$m" = none ]; then
         fail "$E_USAGE" protocol-missing "$t" "sudo sh direct/install.sh && $CMD" none
       fi
       fail "$E_OTHER" protocol-missing "$t" "sudo sh direct/install.sh && $CHECK" "$m" ;;
     *"a session is already active"*)
-      fail "$E_OTHER" session-active "$t" "sh direct/status.sh" none ;;   # look first: it may be another run's session (K13 class)
+      fail "$E_OTHER" session-active "$t" "sh direct/status.sh" "$z" ;;   # look first: it may be another run's session (K13 class)
     *"no active session"*)
-      fail "$E_OTHER" no-session "$t" "sentinel-dvpn client sessions --instance $INSTANCE" none ;;
+      fail "$E_OTHER" no-session "$t" "sentinel-dvpn client sessions --instance $INSTANCE" "$z" ;;
     *"accepts "*" arg"*|*"unknown flag"*|*"unknown command"*|*"is required"*|*"required flag"*)
-      fail "$E_USAGE" usage "$t" "$CMD_BASE --help" none ;;
-    *ConstraintSeeds*|*2006*|*ConstraintAddress*|*2012*)
-      fail "$E_OTHER" wrong-account "$t" "grep -n -A1 wrong-account docs/DIRECT-REFERENCE.md" none ;;
+      if [ "$m" = none ]; then
+        fail "$E_USAGE" usage "$t" "$CMD_BASE --help" none
+      fi
+      fail "$E_OTHER" usage "$t" "$CHECK" "$m" ;;
+    *ConstraintSeeds*|"#2006#"*|*ConstraintAddress*|"#2012#"*)
+      fail "$E_OTHER" wrong-account "$t" "grep -n -A1 wrong-account docs/DIRECT-REFERENCE.md" "$z" ;;
     *daemon.sock*|*"code = Unavailable"*)
       if [ "$m" = none ]; then
         fail "$E_OTHER" daemon-unavailable "$t" "$(plat_svc_start_cmd) && $CMD" none
       fi
       fail "$E_OTHER" daemon-unavailable "$t" "$CHECK" "$m" ;;
-    *429*|*"Too Many Requests"*|*"too many requests"*|*"rate limit"*)
+    "#"*"#busy#"*)
       if [ "$m" = none ]; then
         fail "$E_NETWORK" rpc-busy "$t" "sleep 30 && $CMD" none
       fi
@@ -556,13 +566,30 @@ classify() {
       fi
       fail "$E_OTHER" rpc-unavailable "$t" "$CHECK" "$m" ;;
     *"fetching node"*|*"node not found"*)
-      fail "$E_OTHER" node-gone "$t" "env -u NODE sh direct/connect.sh" none ;;
+      if [ "$m" = none ]; then
+        fail "$E_OTHER" node-gone "$t" "env -u NODE sh direct/connect.sh" none
+      fi
+      fail "$E_OTHER" node-gone "$t" "$CHECK" "$m" ;;
     *)
       if [ "$m" = none ]; then
         fail "$E_OTHER" unknown "$t" "grep -n -A14 'If something fails' docs/DIRECT-REFERENCE.md" none
       fi
       fail "$E_OTHER" unknown "$t" "$CHECK" "$m" ;;
   esac
+}
+
+# prog_code <error text>: the program's error number, from the forms the RPC and the tools print: "Name (N): Message"
+# (the Sentinel tools, sentinel-programs/clients/go/dvpn/errors.go), "Error Number: N",
+# "custom program error: 0xHEX", {"Custom":N} (also as Go prints it: "Custom": (json.Number) (len=4) "N"). Else empty.
+prog_code() {
+  pc=$(printf '%s' "$1" | sed -nE 's/.*Error Number: ?([0-9]+).*/\1/p' | head -n 1)
+  [ -n "$pc" ] || pc=$(printf '%s' "$1" | sed -nE 's/(^|.*[^A-Za-z])[A-Z][A-Za-z]+ \(([0-9]{4,5})\): .*/\2/p' | head -n 1)
+  if [ -z "$pc" ]; then
+    pc=$(printf '%s' "$1" | sed -nE 's/.*custom program error: ?0x([0-9a-fA-F]{1,8}).*/\1/p' | head -n 1)
+    [ -z "$pc" ] || pc=$(printf '%d' "0x$pc")
+  fi
+  [ -n "$pc" ] || pc=$(printf '%s' "$1" | sed -nE 's/.*[^A-Za-z]Custom[^A-Za-z0-9]{1,6}(\([A-Za-z0-9.]+\) ?)?(\(len=[0-9]+\) ?)?"?([0-9]+).*/\3/p' | head -n 1)
+  printf '%s' "$pc"
 }
 
 # raise_cap_cmd: the exact owner commands that raise the grant cap to ALLOWANCE (default 5 tDVPN more)
@@ -576,7 +603,13 @@ raise_cap_cmd() {
   fi
 }
 
-is_rpc_busy() { case $1 in *429*|*"Too Many Requests"*|*"too many requests"*|*"rate limit"*) return 0 ;; esac; return 1; }
+# 429 only as a number of its own ("Code: (int) 429", "status 429"), not inside an amount, an address or a signature
+is_rpc_busy() {
+  # "indeterminate": the transaction was sent and its fate is not known, so it is never a retry, whatever else it says
+  case $1 in *[Ii]ndeterminate*) return 1 ;; esac
+  case $1 in *"Too Many Requests"*|*"too many requests"*|*"Too many requests"*|*"rate limit"*) return 0 ;; esac
+  printf '%s' "$1" | grep -Eq '(^|[^0-9A-Za-z.])429([^0-9A-Za-z]|$)'
+}
 
 # squash <error text>: the whole error on one line, so a multi-line RPC error keeps its "Code: 429"
 squash() { printf '%s' "$1" | sed 's/^error: //' | tr '\n\t' '  ' | tr -s ' ' | cut -c1-600; }

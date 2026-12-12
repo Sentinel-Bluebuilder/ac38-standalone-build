@@ -196,7 +196,7 @@ sentinel-dvpn wallet approve-delegate --amount-base-units 20000
 
 - `--allowance` is in tDVPN base units. It is the most the device can ever lock into channels for you.
   Each new channel's escrow is charged against it, and it is **not** given back when a channel closes.
-  After two 1-tDVPN channels a 5-tDVPN cap read 3000000. connect.sh opens it at 10 deposits at the picked node's price (0.02 tDVPN today: 10 × 0.002); the preview names it, and `ALLOWANCE=<base units>` sets another.
+  After two 1-tDVPN channels a 5-tDVPN cap read 3000000. connect.sh opens it at 10 deposits at the picked node's price (500 tDVPN at 50 tDVPN/GB); the preview names it, and `ALLOWANCE=<base units>` sets another.
 - `approve-delegate` lets the program move up to that much from your token account. Set it to the same amount.
 - `788529152` (`0x2f000000`) is the client permission set the daemon's `doctor` asks for.
 - To see what is left: `sentinel-dvpn grant search --granter <owner> --grantee <device>`.
@@ -215,20 +215,20 @@ sentinel-dvpn node search --service wireguard --live      # JSON array; sort by 
 sentinel-dvpn node inspect <node address>                 # verifies signed metadata; "health":{"status":"ok"}
 ```
 
-`channel_price_per_gb` is in tDVPN base units per GB. The node we used charged 2000 (0.002 tDVPN per GB).
+`channel_price_per_gb` is in tDVPN base units per GB. Prices change: the cheapest node that runs only WireGuard asked 5000000 (5 tDVPN per GB) on 2026-12-11 and 50000000 on 2026-12-12.
 `connect.sh` does this pick for you, with the rules below.
 
 **Market defaults (no fixed amounts).** Every amount comes from the live node list
 (`sentinel-dvpn node search --service wireguard --live`, price field `channel_price_per_gb`):
 
-| Number | Rule | Today (2026-11-20, 7 live WireGuard nodes) | Override |
+| Number | Rule | On 2026-12-12 (prices change: read the preview) | Override |
 |---|---|---|---|
 | price cap | p75 of the live prices, after dropping prices above 10 × p50; 50 tDVPN/GB if fewer than 3 nodes; never below `ALLOWANCE` / 10 | 50 tDVPN/GB | `MAX_PRICE=<tDVPN per GB>` |
-| node | the cheapest node at or below the cap | `E5o54jGD…`, 0.002 tDVPN/GB | `NODE=<address>` |
-| escrow (one deposit) | the node's price × `UNITS` (GB, default 1) | 0.002 tDVPN | `ESCROW=<base units>`, `UNITS=<GB>` |
-| grant cap | 10 × the escrow of the picked node (a running total: closes do not give it back) | 0.02 tDVPN | `ALLOWANCE=<base units>` |
-| tDVPN ask (fund-request) | 2 × p75 × `UNITS` | 100 tDVPN | `WANT_DVPN=<base units>` |
-| tDVPN minimum ("funded") | one deposit at the price the node pick would use | 0.002 tDVPN | `MIN_DVPN=<base units>` |
+| node | the cheapest node at or below the cap that runs only the protocol you asked for (a node with several may start another one) | 50 tDVPN/GB | `NODE=<address>` |
+| escrow (one deposit) | the node's price × `UNITS` (GB, default 1) | 50 tDVPN | `ESCROW=<base units>`, `UNITS=<GB>` |
+| grant cap | 10 × the escrow of the picked node (a running total: closes do not give it back) | 500 tDVPN | `ALLOWANCE=<base units>` |
+| tDVPN ask (fund-request) | two deposits, at p75 or at the planned price, whichever is higher (2 × `ESCROW` if set) | 100 tDVPN | `WANT_DVPN=<base units>` |
+| tDVPN minimum ("funded") | the deposit that connect's preview shows with the same settings | 50 tDVPN | `MIN_DVPN=<base units>` |
 | SOL | ask owner 0.01, device 0.03; funded at owner 0.005, device 0.01 | | `MIN_OWNER_SOL`, `MIN_DEVICE_SOL` |
 
 When the cheapest node is above the cap, `connect.sh` refuses with `price-cap` (exit 4, money `none`)

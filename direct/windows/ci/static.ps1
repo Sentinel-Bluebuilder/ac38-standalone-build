@@ -23,14 +23,16 @@ $utf8 = New-Object System.Text.UTF8Encoding($false)
 [void](New-Item -ItemType Directory -Force -Path $EV)
 $script:N = 0; $script:ROWS = @(); $script:FAILS = 0
 
-# Invoke-StaticStep <name> <want rc> <argv for powershell.exe>: one child, outputs kept
-function Invoke-StaticStep([string]$Name, [int]$Want, [string[]]$Argv) {
+# Invoke-StaticStep <name> <want rc> <argv> [<exe>]: one child (default powershell.exe), outputs kept
+function Invoke-StaticStep([string]$Name, [int]$Want, [string[]]$Argv, [string]$Exe = '') {
   $script:N++
   $f = Join-Path $EV ('{0:d2}-{1}' -f $script:N, $Name)
   Write-Host "=== $($script:N) $Name"
   $rc = 1
   try {
-    $p = Start-Process -FilePath $PS -ArgumentList (@('-NoProfile', '-ExecutionPolicy', 'Bypass') + $Argv) `
+    $file = if ($Exe) { $Exe } else { $PS }
+    $full = if ($Exe) { $Argv } else { @('-NoProfile', '-ExecutionPolicy', 'Bypass') + $Argv }
+    $p = Start-Process -FilePath $file -ArgumentList $full `
       -RedirectStandardOutput "$f.out" -RedirectStandardError "$f.err" -NoNewWindow -Wait -PassThru
     $rc = $p.ExitCode
   } catch { [System.IO.File]::AppendAllText("$f.err", "could not start: $($_.Exception.Message)`n", $utf8) }
@@ -113,6 +115,11 @@ if ($bad4b) { $script:FAILS++ }
 # --- 5. faults.ps1 (no money moves; the live update-grant case skips itself: no grant on this key) ---
 $env:LOG = Join-Path $EV 'faults.log'
 Invoke-StaticStep faults 0 @('-File', 'direct\faults.ps1')
+
+# --- 6. the MCP server over stdio: previews and refusals only (no yes:true anywhere) ---
+$node = Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+$nodeExe = if ($node) { $node.Source } else { 'node-not-found.exe' }   # no Node: the step fails and says so
+Invoke-StaticStep mcp 0 @('direct\windows\ci\mcp-check.mjs', "`"$EV`"") $nodeExe
 
 # --- summary ---
 $md = @('| # | step | rc | want | result | last line |', '|---|---|---|---|---|---|') + $script:ROWS
