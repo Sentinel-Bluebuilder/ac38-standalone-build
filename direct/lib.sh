@@ -105,6 +105,7 @@ MAIN_PID=$$
 FAIL_CODE_FILE=$(mktemp)
 LAST_RUN_FILE=$(mktemp)
 MONEY_STATE=none          # what is at risk if the script dies here; connect.sh raises it before client start
+PAID_NOTE=""   # what this run already signed and paid in SOL: replaces "Nothing was paid" when money is none
 SENT_NEXT=""; SENT_NOTE=""   # sol_send sets both while a sent transaction is not confirmed yet
 EXIT_EXTRA=""             # cleanup a script adds (it must not replace the EXIT trap)
 trap 'c=$(cat "$FAIL_CODE_FILE" 2>/dev/null); exit "${c:-1}"' USR1
@@ -124,6 +125,7 @@ on_exit() {
       130|143) code=interrupted; msg="stopped by a signal (exit $rc) during: ${last:-start}"; nx="$CMD" ;;
       *) code=unknown; msg="stopped (exit $rc) at: ${last:-start}" ;;
     esac
+    if [ -z "$SENT_NOTE" ] && [ "$MONEY_STATE" = none ]; then SENT_NOTE=$PAID_NOTE; fi
     [ -z "$SENT_NEXT" ] || nx=$SENT_NEXT   # stopped while a sent transaction was unconfirmed: look before a rerun
     printf '{"ok":false,"step":"%s","code":"%s","money":"%s","moneyNote":"%s","error":"%s","next":"%s"}\n' \
       "${STEP:-direct}" "$code" "$MONEY_STATE" "$(jstr "${SENT_NOTE:-$(money_note "$MONEY_STATE")}")" "$(jstr "$msg")" "$(jstr "$(carry "$nx")")" >&3
@@ -145,7 +147,9 @@ money_note() { # money_note <class>
 # fail <exit> <code> <message> <next> [money class: none|open|unclear|refund] [moneyNote]
 fail() {
   cls=${5:-none}
-  note=${6:-$(money_note "$cls")}
+  note=${6:-}
+  if [ -z "$note" ] && [ "$cls" = none ]; then note=$PAID_NOTE; fi
+  [ -n "$note" ] || note=$(money_note "$cls")
   echo "error: $3" >&2
   printf '{"ok":false,"step":"%s","code":"%s","money":"%s","moneyNote":"%s","error":"%s","next":"%s"}\n' \
     "${STEP:-direct}" "$2" "$cls" "$(jstr "$note")" "$(jstr "$3")" "$(jstr "$(carry "$4")")" >&3
@@ -379,13 +383,13 @@ CMD_BASE="sh direct/$(basename "$0")"
 CMD_PRE="${NODE:+NODE=$NODE }"
 # connect.sh repeats the PROTOCOL you set (only a valid one: a bad value stops below with usage)
 case $CMD_BASE:${PROTOCOL_SET:-}:" $PROTOCOLS " in
-  *connect.sh:1:*" $PROTOCOL "*) CMD_PRE="PROTOCOL=$PROTOCOL $CMD_PRE" ;;
+  *connect.sh:1:*" $PROTOCOL "*|*fund-request.sh:1:*" $PROTOCOL "*) CMD_PRE="PROTOCOL=$PROTOCOL $CMD_PRE" ;;
 esac
 # ... and the money settings you set: a retry or the --yes after a preview must pay what was shown, not the
 # defaults (an rpc-busy retry without ESCROW would deposit a whole GB). Valid values only: a bad one stops in
 # connect.sh with usage and a next that unsets it.
 case $CMD_BASE in
-  *connect.sh)
+  *connect.sh|*fund-request.sh)
     for cv_n in UNITS ESCROW ALLOWANCE; do
       eval "cv_v=\${$cv_n:-}"
       case $cv_v in ''|0*|*[!0-9]*) ;; *) CMD_PRE="$cv_n=$cv_v $CMD_PRE" ;; esac
@@ -649,6 +653,21 @@ dclient() {
   if [ -w "$SOCK" ]; then sentinel-dvpn client "$@"; else sudo sentinel-dvpn client "$@"; fi
 }
 
+# delegate_left <owner>: base units the program may still move out of the owner's token accounts (0: no approval, or it
+# is for someone else). Prints nothing when it could not be read. A grant alone opens no deposit: this must cover it too.
+MINT=${MINT:-Hen2LVP6KooGaXEvdSyCHWghsEY4gLLn7wix8z6zHFSa}   # the devnet tDVPN mint
+PROGRAM_DELEGATE=${PROGRAM_DELEGATE:-Cu5vofxVQgZXRVwfBqApw84ZWy1hjhDmHkznyDr6TRiQ}   # the program's authority account for PROGRAM_ID
+delegate_left() {
+  for dl_w in 5 0; do
+    dl_r=$(sol_rpc "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"getTokenAccountsByOwner\",\"params\":[\"$1\",{\"mint\":\"$MINT\"},{\"encoding\":\"jsonParsed\",\"commitment\":\"confirmed\"}]}") || dl_r=""
+    dl_n=$(printf '%s' "$dl_r" | jq -r --arg d "$PROGRAM_DELEGATE" '.result.value | if type == "array" and length > 0
+      then ([.[].account.data.parsed.info | select(.delegate == $d) | .delegatedAmount.amount | tonumber] | max // 0) else empty end' 2>/dev/null) || dl_n=""
+    [ -z "$dl_n" ] || { printf '%s' "$dl_n"; return 0; }
+    [ "$dl_w" = 0 ] || sleep "$dl_w"
+  done
+  echo "could not read the program's approval on $1 from $NODE_RPC: $(printf '%s' "${dl_r:-(no reply)}" | tr '\n' ' ' | cut -c1-200)" >&2
+}
+
 # own_open_channel: from a `channel search` reply on stdin, the first open channel this device signs vouchers for
 own_open_channel() { jq -r --arg d "$DEVICE" '[.[]? | select(.value.status == 0 and .value.voucher_signer == $d)][0].address // empty'; }
 
@@ -677,11 +696,11 @@ daemon_up() {
   du_cmd=$(plat_svc_log_cmd 20)
   if is_rpc_busy "$du_log"; then
     fail "$E_NETWORK" rpc-busy "the daemon could not start: the public RPC is rate-limiting (429): $du_cmd" \
-      "sleep 30 && $CMD" none "${DU_NOTE:-}"
+      "sleep 30 && $CMD" none
   fi
   [ "$du_started" = 1 ] || fail "$E_OTHER" daemon-unavailable "the daemon did not start: $du_cmd" \
-    "$(plat_doctor_cmd)" none "${DU_NOTE:-}"
-  fail "$E_OTHER" daemon-unavailable "the daemon started but its socket $SOCK did not appear" "$(plat_doctor_cmd)" none "${DU_NOTE:-}"
+    "$(plat_doctor_cmd)" none
+  fail "$E_OTHER" daemon-unavailable "the daemon started but its socket $SOCK did not appear" "$(plat_doctor_cmd)" none
 }
 
 # ─── protocol programs: checked before anything is signed ───
@@ -746,6 +765,39 @@ market() {
 }
 # session_proxy <session json>: the SOCKS endpoint of a V2Ray/Xray session (the daemon's proxy_endpoint), or empty
 session_proxy() { printf '%s' "$1" | jq -r '.proxy_endpoint // .proxyEndpoint // empty' 2>/dev/null; }
+# ─── one rule for connect.sh and fund-request.sh: the same settings give the same deposit ───
+# check_settings: NODE, MAX_PRICE, ESCROW, ALLOWANCE, UNITS before anything is read or signed (usage, exit 3); empty = unset
+check_settings() {
+  for cs_n in ESCROW ALLOWANCE UNITS; do
+    eval "cs_v=\${$cs_n:-1}"
+    case $cs_n in UNITS) cs_w="a whole number of GB" ;; *) cs_w="a whole number of base units" ;; esac
+    case $cs_v in 0*|*[!0-9]*) fail "$E_USAGE" usage "$cs_n must be $cs_w above 0 (got $cs_v)" "env -u $cs_n $CMD_BASE" none ;; esac
+  done
+  [ -z "${NODE:-}" ] || printf '%s' "$NODE" | grep -Eq '^[1-9A-HJ-NP-Za-km-z]{32,44}$' \
+    || fail "$E_USAGE" usage "NODE is not a base58 node address: $NODE" "env -u NODE $CMD_BASE" none
+  [ -z "${MAX_PRICE:-}" ] || { printf '%s' "$MAX_PRICE" | grep -Eq '^([0-9]+([.][0-9]{1,6})?|[.][0-9]{1,6})$' && [ "$(base_units "$MAX_PRICE")" -gt 0 ]; } \
+    || fail "$E_USAGE" usage "MAX_PRICE must be tDVPN per GB above 0, up to 6 decimals (got $MAX_PRICE)" "env -u MAX_PRICE $CMD_BASE" none
+}
+# price_cap (after market): PRICE_CAP = MAX_PRICE, else p75, then never below ALLOWANCE / 10 per unit
+price_cap() {
+  if [ -n "${MAX_PRICE:-}" ]; then PRICE_CAP=$(base_units "$MAX_PRICE"); else PRICE_CAP=$P75; fi
+  if [ -n "${ALLOWANCE:-}" ] && [ -z "${MAX_PRICE:-}" ] && [ "$PRICE_CAP" -lt $((ALLOWANCE / 10 / UNITS)) ]; then
+    PRICE_CAP=$((ALLOWANCE / 10 / UNITS))
+  fi
+}
+# pick_node <node list json>: PICK = "<address> <price>" of the cheapest node at or under PRICE_CAP, single-protocol
+# nodes first; PICK_MULTI=1 when only a node listing several protocols is left; PICK empty when none is under the cap
+pick_node() {
+  PICK_MULTI=0
+  PICK=$(cheapest_under "$(single_protocol "$1")" "$PRICE_CAP")
+  [ -n "$PICK" ] || { PICK=$(cheapest_under "$1" "$PRICE_CAP"); [ -z "$PICK" ] || PICK_MULTI=1; }
+}
+# node_price <node show json> <node>: its price per GB in base units; node-gone when it has none
+node_price() {
+  np=$(printf '%s' "$1" | jq -r '.value.channel_price_per_gb // empty' 2>/dev/null) || np=""
+  case $np in ''|*[!0-9]*) fail "$E_OTHER" node-gone "node $2 has no price on chain" "env -u NODE sh direct/connect.sh" none ;; esac
+  printf '%s' "$np"
+}
 # single_protocol <node list json>: the nodes whose protocols mask has exactly one bit set. A node listing several
 # protocols picks one itself at session start (client start has no protocol flag), so connect.sh prefers these.
 single_protocol() {

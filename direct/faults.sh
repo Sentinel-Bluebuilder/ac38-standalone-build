@@ -144,6 +144,9 @@ if [ -n "\${FX_SEQ_MATCH:-}" ]; then   # the same command twice: FX_SEQ_OUT1 the
     if [ "\$n" = 1 ]; then printf '%s\n' "\$FX_SEQ_OUT1"; else printf '%s\n' "\$FX_SEQ_OUT2"; fi; exit 0 ;;
   esac
 fi
+if [ -n "\${FX_APPROVE_ERR:-}" ]; then
+  case "\$*" in *"wallet approve-delegate"*) printf '%b\n' "\$FX_APPROVE_ERR" >&2; exit 1 ;; esac
+fi
 if [ -n "\${FX_MATCH2:-}" ]; then
   case "\$*" in *\$FX_MATCH2*) printf '%s\n' "\$FX_OUT2"; exit 0 ;; esac
 fi
@@ -389,6 +392,45 @@ chmod 600 "$OWNER_KEY"
 
 # ─── funding ───
 fx  unfunded-dvpn        not-funded   MIN_DVPN=999000000000 sh direct/fund-request.sh
+# fund-request's minimum = the deposit in connect's preview for the same settings (unset first: this run's own ESCROW)
+BIG='{"value":{"allowance":900000000000000}}'
+UNSET="-u NODE -u MAX_PRICE -u ESCROW -u ALLOWANCE -u UNITS -u PROTOCOL -u MIN_DVPN -u WANT_DVPN"
+frmin() { grep -oE 'minimum [0-9]+ base units' "$FX/$1.err" | tail -1 | cut -d' ' -f2; }
+frsay() { # frsay <case> <got> <want> [note]
+  if [ -n "$3" ] && [ "$2" = "$3" ]; then PASS=$((PASS + 1)); v=PASS; else FAILN=$((FAILN + 1)); v=FAIL; fi
+  printf '%-22s minimum=%s connect deposit=%s %s | %s\n' "$1" "$2" "$3" "${4:-}" "$v" | tee -a "$LOG"
+}
+frdep() { # frdep [VAR=value ...]: the deposit connect previews (a new channel, a big grant)
+  # shellcheck disable=SC2086
+  env $UNSET PATH="$FX/bin:$PATH" FX_MATCH='grant show' FX_OUT="$BIG" FX_MATCH2='channel search' FX_OUT2='[]' "$@" sh direct/connect.sh 2>"$FX/frdep.err" </dev/null \
+    | tail -1 | jq -r '.payees[]? | select(.role == "deposit") | .baseUnits' 2>/dev/null
+}
+fr() { # fr <case> [VAR=value ...]: both scripts with the same settings
+  fr_n=$1; shift
+  # shellcheck disable=SC2086
+  fr_o=$(env $UNSET PATH="$FX/bin:$PATH" "$@" sh direct/fund-request.sh 2>"$FX/$fr_n.err" </dev/null | tail -1)
+  frsay "$fr_n" "$(frmin "$fr_n")" "$(frdep "$@")"
+}
+P_OK=$($REAL_DVPN node show "$NODE_OK" | jq -r .value.channel_price_per_gb)
+# shellcheck disable=SC2086
+env $UNSET PATH="$FX/bin:$PATH" MAX_PRICE=500 FX_MATCH='node search' \
+  FX_OUT="[{\"address\":\"$NO_TA\",\"value\":{\"channel_price_per_gb\":2000,\"protocols\":63}},{\"address\":\"$NODE_OK\",\"value\":{\"channel_price_per_gb\":$P_OK,\"protocols\":1}}]" \
+  sh direct/fund-request.sh >/dev/null 2>"$FX/fundreq-min-single.err" </dev/null || echo "fundreq-min-single: exit $?" >&2
+frsay fundreq-min-single "$(frmin fundreq-min-single)" "$P_OK" "(not the multi-protocol node at 2000)"
+fr  fundreq-min-is-pick
+fr  fundreq-min-escrow   ESCROW=5000000
+case $(printf '%s' "$fr_o" | jq -r .next) in *"ESCROW=5000000 "*) PASS=$((PASS + 1)); v=PASS ;; *) FAILN=$((FAILN + 1)); v="FAIL: $(printf '%s' "$fr_o" | cut -c1-200)" ;; esac
+printf '%-22s next keeps ESCROW | %s\n' fundreq-next-settings "$v" | tee -a "$LOG"
+fr  fundreq-min-units    UNITS=2
+fr  fundreq-min-allow    ALLOWANCE=2000000000
+fr  fundreq-min-protocol PROTOCOL=v2ray
+FR_N=""   # the dearest live node that gives a preview: its price is not just the default pick's
+for n in $($REAL_DVPN node search --service wireguard --live 2>/dev/null | jq -r 'sort_by(-.value.channel_price_per_gb) | .[:4][] | "\(.address):\(.value.channel_price_per_gb)"'); do
+  FR_P=$(awk -v b="${n#*:}" 'BEGIN { printf "%.6f", b / 1000000 }')
+  [ -z "$(frdep NODE="${n%%:*}" MAX_PRICE="$FR_P")" ] || { FR_N=${n%%:*}; break; }
+done
+fr  fundreq-min-node     NODE="$FR_N" MAX_PRICE="$FR_P"
+fx  fundreq-max-price-bad usage       MAX_PRICE=abc sh direct/fund-request.sh
 fx  fundreq-search-429   rpc-busy     FX_MATCH='node search' FX_ERR="$E429" sh direct/fund-request.sh   # a failed read is never not-funded
 fx  fundreq-balance-down rpc-unavailable FX_MATCH='wallet balance' FX_ERR='error: dial tcp: connection refused' sh direct/fund-request.sh
 fx  unfunded-sol         not-funded   sh direct/fund-device.sh --sol 1 --yes
@@ -539,6 +581,20 @@ ok_case market-preview   2 'market: ' sh direct/connect.sh
 # the auto-pick either opens a new channel (deposit + channel rent) or spends from an open one to that node
 # (no deposit, no rent): both are right; which one depends on what the wallet already holds
 pv  payees-connect   'if (.what | test("spend from open channel")) then (.payees == [] and .rentLamports == 0) else (.payees | any(.role == "deposit" and .payer == "owner" and .baseUnits > 0 and .comesBack == "unspent-part")) and (.payees | any(.role == "rent" and .payer == "device" and .lamports == 2169160)) and .feeLamports >= 5000 and .rentLamports >= 2169160 end'     sh direct/connect.sh
+# the grant landed but the approval did not (S13): connect reads both, and signs the one that is missing
+dg() { # dg <case> <jq test> <delegate> <delegated amount>
+  pv "$1" "$2" NODE="$NODE_OK" MAX_PRICE=500 FX_MATCH='grant show' FX_OUT='{"value":{"allowance":900000000000}}' FX_MATCH2='channel search' FX_OUT2='[]' \
+    FX_CURL_TACCTS="{\"result\":{\"value\":[{\"account\":{\"data\":{\"parsed\":{\"info\":{\"delegate\":$3,\"delegatedAmount\":{\"amount\":\"$4\"}}}}}}]}}" sh direct/connect.sh
+}
+DG_YES='(.what | startswith("approve delegate 900000000000 base units")) and .feeLamports == 10000'
+PDEL=$(sh -c '. direct/lib.sh; printf "%s" "$PROGRAM_DELEGATE"' direct/status.sh 2>/dev/null)
+dg  delegate-missing     "$DG_YES" null 0
+dg  delegate-other       "$DG_YES" '"FaultsOtherDelegate"' 900000000000
+dg  delegate-used-up     "$DG_YES" "\"$PDEL\"" 1
+dg  delegate-enough      '(.what | contains("approve delegate") | not) and .feeLamports == 5000' "\"$PDEL\"" 900000000000
+fx  approve-fails        unknown      FX_MATCH='grant search' FX_OUT='[]' FX_MATCH2='grant open-grant' FX_OUT2='{}' FX_APPROVE_ERR='error: something nobody has seen' sh direct/connect.sh --yes
+if printf '%s\n' "$out" | tail -1 | jq -e '.money == "none" and (.moneyNote | contains("This run opened the grant"))' >/dev/null 2>&1; then PASS=$((PASS + 1)); v=PASS; else FAILN=$((FAILN + 1)); v="FAIL: $(printf '%s\n' "$out" | tail -1 | cut -c1-300)"; fi
+printf '%-22s the note says the grant was paid for | %s\n' approve-fails-note "$v" | tee -a "$LOG"
 # an open channel of a lost or replaced device key is not reused (S21); this device's own is
 pv  channel-other-device '(.payees | any(.role == "deposit" and .payer == "owner" and .baseUnits > 0)) and (.what | contains("into a new channel") and contains("deposit is open on this node (channel FaultsOldChannel)"))' \
     NODE="$NODE_OK" MAX_PRICE=500 FX_MATCH='channel search' FX_OUT='[{"address":"FaultsOldChannel","value":{"status":0,"voucher_signer":"FaultsOldDevice"}}]' sh direct/connect.sh

@@ -27,21 +27,13 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 STEP=connect
 parse_args "$@"
 # settings are checked before anything is read or signed (usage, exit 3)
-case ${ESCROW:-1} in ''|0*|*[!0-9]*) fail "$E_USAGE" usage "ESCROW must be a whole number of base units above 0 (got ${ESCROW:-})" "env -u ESCROW sh direct/connect.sh" none ;; esac
-case ${ALLOWANCE:-1} in ''|0*|*[!0-9]*) fail "$E_USAGE" usage "ALLOWANCE must be a whole number of base units above 0 (got ${ALLOWANCE:-})" "env -u ALLOWANCE sh direct/connect.sh" none ;; esac
-case ${UNITS:-1} in ''|0*|*[!0-9]*) fail "$E_USAGE" usage "UNITS must be a whole number of GB above 0 (got ${UNITS:-})" "env -u UNITS sh direct/connect.sh" none ;; esac
-[ -z "${NODE:-}" ] || printf '%s' "$NODE" | grep -Eq '^[1-9A-HJ-NP-Za-km-z]{32,44}$' \
-  || fail "$E_USAGE" usage "NODE is not a base58 node address: $NODE" "env -u NODE sh direct/connect.sh" none
-[ -z "${MAX_PRICE:-}" ] || printf '%s' "$MAX_PRICE" | grep -Eq '^([0-9]+([.][0-9]{1,6})?|[.][0-9]{1,6})$' && [ "$(base_units "${MAX_PRICE:-1}")" -gt 0 ] \
-  || fail "$E_USAGE" usage "MAX_PRICE must be tDVPN per GB above 0, up to 6 decimals (got $MAX_PRICE)" "env -u MAX_PRICE sh direct/connect.sh" none
+check_settings
 need sentinel-dvpn; need jq; need curl
 
 PERMISSIONS=788529152            # 0x2f000000: the client permissions the daemon's doctor asks for
 ANY_TARGET=11111111111111111111111111111111
 ROUTES=${XDG_CACHE_HOME:-$HOME/.cache}/sentinel-direct/routes-$INSTANCE
 SELF="${CMD_PRE}sh direct/connect.sh"   # the preview's next: this run's settings, then --yes
-case ${MAX_PRICE:-1} in ''|*[!0-9.]*) fail "$E_USAGE" usage "MAX_PRICE must be tDVPN per GB, like 50 (got $MAX_PRICE)" "MAX_PRICE=50 sh direct/connect.sh" none ;; esac
-case ${UNITS} in ''|0|*[!0-9]*) fail "$E_USAGE" usage "UNITS must be a whole number of GB, like 1 (got $UNITS)" "UNITS=1 sh direct/connect.sh" none ;; esac
 
 OWNER=$(owner_address)
 DEVICE=$(device_address)
@@ -67,10 +59,7 @@ protocol_check
 # never below ALLOWANCE / 10 per unit; escrow = node price x UNITS; grant cap = 10 escrows
 NODES=$(try none sentinel-dvpn node search --service "$PROTOCOL" --live)
 market "$NODES"
-if [ -n "${MAX_PRICE:-}" ]; then PRICE_CAP=$(base_units "$MAX_PRICE"); else PRICE_CAP=$P75; fi
-if [ -n "${ALLOWANCE:-}" ] && [ -z "${MAX_PRICE:-}" ] && [ "$PRICE_CAP" -lt $((ALLOWANCE / 10 / UNITS)) ]; then
-  PRICE_CAP=$((ALLOWANCE / 10 / UNITS))
-fi
+price_cap
 # ALLOWANCE (the grant cap) is set after the node pick: 10 deposits at that node's price
 echo "market: $PROTOCOL, $NMATCH nodes, p50 $(tdvpn "$P50") / p75 $(tdvpn "$P75") tDVPN/GB; cap $(tdvpn "$PRICE_CAP") tDVPN/GB x $UNITS GB" >&2
 
@@ -92,12 +81,8 @@ if [ -z "${NODE:-}" ]; then
   # A node's on-chain protocols mask can list several protocols; client start has no protocol flag, so on such a
   # node the NODE decides which one the session runs. Nodes that list exactly one protocol (one bit set: the one
   # searched for) come first; a multi-protocol node only when none of those is at or under the cap.
-  SINGLE=$(single_protocol "$NODES")
-  PICK=$(cheapest_under "$SINGLE" "$PRICE_CAP")
-  if [ -z "$PICK" ]; then
-    PICK=$(cheapest_under "$NODES" "$PRICE_CAP")
-    [ -z "$PICK" ] || echo "warning: no single-protocol $PROTOCOL node at or under the cap; ${PICK%% *} lists several protocols and picks one itself (checked after start: protocol-mismatch)" >&2
-  fi
+  pick_node "$NODES"
+  [ "$PICK_MULTI" = 0 ] || echo "warning: no single-protocol $PROTOCOL node at or under the cap; ${PICK%% *} lists several protocols and picks one itself (checked after start: protocol-mismatch)" >&2
   if [ -z "$PICK" ]; then
     LOW=$(printf '%s' "$NODES" | jq '[.[].value.channel_price_per_gb] | min')
     fail "$E_OPERATOR" price-cap "cheapest matching node above the cap: $(tdvpn "$LOW") tDVPN/GB (cap $(tdvpn "$PRICE_CAP")); set MAX_PRICE=$(tdvpn "$LOW")" \
@@ -112,7 +97,7 @@ NODEJ=$(try none sentinel-dvpn node show "$NODE")
 echo "$NODEJ" | jq -e '(.value.protocols // 0) as $m | $m > 0 and (pow(2; ($m | log2 | round)) == $m)' >/dev/null 2>&1 \
   || echo "warning: node $NODE lists several protocols (mask $(echo "$NODEJ" | jq -r '.value.protocols // "unknown"')); it picks one itself (checked after start: protocol-mismatch)" >&2
 URI=$(echo "$NODEJ" | jq -r .value.uri)
-PRICE=$(echo "$NODEJ" | jq -r .value.channel_price_per_gb)
+PRICE=$(node_price "$NODEJ" "$NODE")
 if [ "$PRICE" -gt "$PRICE_CAP" ]; then
   fail "$E_OPERATOR" price-cap "node $NODE costs $(tdvpn "$PRICE") tDVPN/GB, above the cap $(tdvpn "$PRICE_CAP"); set MAX_PRICE=$(tdvpn "$PRICE")" \
     "MAX_PRICE=$(tdvpn "$PRICE") NODE=$NODE sh direct/connect.sh" none
@@ -141,7 +126,20 @@ if [ -z "$CHANNEL" ] && [ "$LEFT" -lt "$ESCROW" ]; then
   fail "$E_OPERATOR" spending-limit "grant allowance $LEFT < escrow $ESCROW" "$(raise_cap_cmd)" none
 fi
 
+# the grant and the program's approval on the token account are two transactions: if the second one failed (or the
+# approval was revoked or used up) the grant is there but no deposit can open, so the missing one is signed again
+APPROVE=""
+if [ -n "$GRANT" ] && [ -z "$CHANNEL" ]; then
+  DELEG=$(delegate_left "$OWNER")
+  if [ -z "$DELEG" ]; then echo "warning: going on without knowing the approval; if it is missing, the deposit is refused" >&2
+  elif [ "$DELEG" -lt "$ESCROW" ]; then APPROVE=$LEFT; fi
+fi
+
 WHAT=""
+if [ -n "$APPROVE" ]; then
+  WHAT="approve delegate $APPROVE base units ($(tdvpn "$APPROVE") tDVPN = what grant $GRANT has left; the wallet's approval now covers $(tdvpn "$DELEG"), too little for this deposit); "
+  fee_tx 1   # wallet approve-delegate, signed by the owner
+fi
 if [ -z "$GRANT" ]; then
   WHAT="open grant cap $ALLOWANCE + delegate $ALLOWANCE base units ($(tdvpn "$ALLOWANCE") tDVPN = 10 deposits at this price, a running total that closes do not give back; ALLOWANCE=<base units> sets another) (owner pays ~0.0017 SOL rent, back on close-grant); "
   payee rent "new grant account (program $PROGRAM_ID)" 0 "$RENT_GRANT" yes owner
@@ -169,10 +167,14 @@ confirm "$WHAT" "$SELF"
 if [ -z "$GRANT" ]; then
   try none sentinel-dvpn grant open-grant --grantee "$DEVICE" --target "$ANY_TARGET" \
     --permissions "$PERMISSIONS" --never-expires --allowance "$ALLOWANCE" >/dev/null
+  PAID_NOTE="No tDVPN was paid and no deposit is open. This run opened the grant (about 0.0017 SOL rent plus a fee); it stays, and the next connect signs the approval that is missing. close-all.sh returns the rent."
   try none \
     sentinel-dvpn wallet approve-delegate --amount-base-units "$ALLOWANCE" >/dev/null
   # a daemon failure after this point: no tDVPN moved, but these two transactions cost SOL (not "nothing paid")
-  DU_NOTE="No tDVPN was paid and no deposit is open. This run signed the grant and the delegate (about 0.0017 SOL rent plus two fees); they stay for the next connect, and close-all.sh returns the rent."
+  PAID_NOTE="No tDVPN was paid and no deposit is open. This run signed the grant and the delegate (about 0.0017 SOL rent plus two fees); they stay for the next connect, and close-all.sh returns the rent."
+elif [ -n "$APPROVE" ]; then
+  try none sentinel-dvpn wallet approve-delegate --amount-base-units "$APPROVE" >/dev/null
+  PAID_NOTE="No tDVPN was paid and no deposit is open. This run signed the approval (one fee, 0.000005 SOL); it stays for the next connect."
 fi
 
 # ─── 2. daemon: starts only once the grant exists ───

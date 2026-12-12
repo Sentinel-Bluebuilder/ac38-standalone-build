@@ -65,7 +65,7 @@ Read back with plain JSON-RPC (lamports):
   }
   # the owner alone holds enough tDVPN and SOL for both keys: move the device's share yourself
   $next = $carryEnv + (D fund-request '--wait')
-  if ($bal.od -ge $minDvpn -and $bal.dl -lt $minDeviceSol -and $bal.ol -ge ($minOwnerSol + 20000000 + 5000)) { $next = $carryEnv + (D fund-device '--sol 0.02 --yes') }
+  if ($bal.od -ge $minDvpn -and $bal.dl -lt $minDeviceSol -and $bal.ol -ge ($minOwnerSol + 20000000 + 5000)) { $next = $carryEnv + (Then (D fund-device '--sol 0.02 --yes') (D fund-request)) }
   Write-Note "error: not funded yet"
   Out-Line ([ordered]@{ ok = $false; step = 'fund-request'; code = 'not-funded'; money = 'none'; moneyNote = 'Nothing was paid.'
       error = "owner $($bal.od) tDVPN base units + $($bal.ol) lamports (minimum $minDvpn + $minOwnerSol), device $($bal.dl) lamports (wants $minDeviceSol)"

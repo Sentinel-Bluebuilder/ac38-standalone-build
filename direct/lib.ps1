@@ -96,9 +96,10 @@ function ConvertTo-JLine($o) { return ($o | ConvertTo-Json -Compress -Depth 12) 
 function Out-Line($o) {
   [Console]::Out.WriteLine((ConvertTo-JLine $o)); [Console]::Out.Flush(); $script:LineDone = $true
 }
+$script:PAID_NOTE = ''   # what this run already signed and paid in SOL: replaces "Nothing was paid." when money is none
 function Get-MoneyNote([string]$cls) {
   switch ($cls) {
-    'none' { return 'Nothing was paid.' }
+    'none' { if ($PAID_NOTE) { return $PAID_NOTE }; return 'Nothing was paid.' }
     'open' { return "A deposit may be open: sentinel-dvpn channel search --owner <owner> lists it; $(D refund '--yes') closes it." }
     'unclear' { return 'It is not known whether a deposit was opened: sentinel-dvpn channel search --owner <owner> lists it.' }
     'refund' { return "No new money was spent; the unused part of a deposit is still held: $(D refund '--yes') returns it." }
@@ -252,6 +253,26 @@ function Read-Json([string]$t, [string]$what, [string]$money = 'none') {
   catch { Fail $E_OTHER unknown "$what answered something that is not JSON: $(Get-Squash $t 200) ($($_.Exception.Message))" $CMD $money }
 }
 
+# Get-DelegateLeft <owner>: base units the program may still move out of the owner's token accounts (0: no approval, or it
+# is for someone else); $null when it could not be read. A grant alone opens no deposit: this must cover it too.
+$script:PROGRAM_DELEGATE = if ($env:PROGRAM_DELEGATE) { $env:PROGRAM_DELEGATE } else { 'Cu5vofxVQgZXRVwfBqApw84ZWy1hjhDmHkznyDr6TRiQ' }   # the program's authority account for PROGRAM_ID
+function Get-DelegateLeft([string]$who) {
+  foreach ($w in 5, 0) {
+    $j = Get-Rpc getTokenAccountsByOwner "[`"$who`",{`"mint`":`"$MINT`"},{`"encoding`":`"jsonParsed`",`"commitment`":`"confirmed`"}]"
+    if ($j -and $j.result -and @($j.result.value | Where-Object { $_ }).Count) {
+      $max = 0L
+      foreach ($v in $j.result.value) {
+        $i = $v.account.data.parsed.info
+        if ([string]$i.delegate -ceq $PROGRAM_DELEGATE -and [long]$i.delegatedAmount.amount -gt $max) { $max = [long]$i.delegatedAmount.amount }
+      }
+      return $max
+    }
+    if ($w) { Start-Sleep -Seconds $w }
+  }
+  Write-Note "could not read the program's approval on $who from $NODE_RPC"
+  return $null
+}
+
 # Select-OpenChannel <channels> <device>: the address of the first open channel this device can spend from, or ''.
 # Only its voucher signer can: an open channel of another device key (a reinstall, another machine) is refused by the daemon.
 function Select-OpenChannel($chs, [string]$device) {
@@ -296,7 +317,7 @@ function Invoke-Classify([string]$t, [string]$m = 'none') {
   }
   if ($pc -in '2006', '2012' -or $t -cmatch 'ConstraintSeeds|ConstraintAddress') {
     Fail $E_OTHER wrong-account $t "Select-String -Path docs\DIRECT-REFERENCE.md -Pattern 'wrong-account' -Context 0,1" $z }
-  if ($t -cmatch 'not the voucher signer') { Fail $E_OTHER deposit-unusable $t $check $m }   # the channel belongs to another device key
+  if ($t -cmatch 'not the voucher signer') { Fail $E_OTHER deposit-unusable $t $check $z }   # the channel belongs to another device key
   if ($t -cmatch '\\\\\.\\pipe\\|ProtectedPrefix\\Administrators\\sentinel-dvpn|All pipe instances are busy|code = Unavailable|calling daemon|daemon unavailable') {
     if ($m -eq 'none') { Fail $E_OTHER daemon-unavailable $t (Then "sc.exe start '$SERVICE'" $CMD) none }
     Fail $E_OTHER daemon-unavailable $t $check $m

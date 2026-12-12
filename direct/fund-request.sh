@@ -14,22 +14,45 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 . "$HERE/lib.sh"
 STEP=fund-request
 ARGS_BOOL="--wait"; parse_args "$@"
+check_settings
 need sentinel-dvpn; need jq; need curl
 
 # Market numbers (Rule 4), from the live node list; 50 tDVPN/GB when fewer than 3 nodes or no list:
-#   ask      WANT_DVPN = 2 x p75 price x UNITS (100 tDVPN today: room for 2 market deposits)
-#   minimum  MIN_DVPN  = one deposit at the price connect.sh would pick (the cheapest single-protocol node at or
-#                        below p75, else the cheapest node at or below p75, as connect.sh does)
-NODES=$(try none sentinel-dvpn node search --service wireguard --live)   # a failed read is rpc-busy / rpc-unavailable (exit 6), never not-funded
+#   minimum  MIN_DVPN  = the deposit connect.sh would preview with the same NODE, MAX_PRICE, ESCROW, ALLOWANCE, UNITS
+#                        and PROTOCOL: ESCROW, else the price of NODE (or of the node it would pick) x UNITS
+#   ask      WANT_DVPN = room for 2 deposits: 2 x ESCROW, else 2 x the higher of p75 and that price x UNITS
+# Where connect.sh would stop and ask for another setting, the deposit after that change counts (said on stderr).
+NODES=$(try none sentinel-dvpn node search --service "$PROTOCOL" --live)   # a failed read is rpc-busy / rpc-unavailable (exit 6), never not-funded
 market "$NODES"
-# the minimum is only a hint: a node list jq cannot read falls back to p75 (logged), never ends the script
-PICK=$(cheapest_under "$(single_protocol "$NODES")" "$P75") || { echo "fund-request: could not pick from the node list; minimum uses p75" >&2; PICK=""; }
-[ -n "$PICK" ] || PICK=$(cheapest_under "$NODES" "$P75") || { echo "fund-request: could not pick from the node list; minimum uses p75" >&2; PICK=""; }
-PICK_PRICE=${PICK#* }; [ -n "$PICK" ] || PICK_PRICE=$P75
-WANT_DVPN=${WANT_DVPN:-$((2 * P75 * UNITS))}
-MIN_DVPN=${MIN_DVPN:-$((PICK_PRICE * UNITS))}
-echo "market: $NMATCH nodes, p75 $(tdvpn "$P75") tDVPN/GB; ask $(tdvpn "$WANT_DVPN") tDVPN, minimum $(tdvpn "$MIN_DVPN") tDVPN (one deposit at $(tdvpn "$PICK_PRICE") tDVPN/GB x $UNITS GB)" >&2
-# "funded" = enough to work (the ask is 0.01 / 0.03 SOL): owner 0.005 SOL, device 0.01 SOL, in lamports
+price_cap
+if [ -n "${NODE:-}" ]; then
+  NODEJ=$(try none sentinel-dvpn node show "$NODE")
+  PICK_PRICE=$(node_price "$NODEJ" "$NODE")
+  [ "$PICK_PRICE" -le "$PRICE_CAP" ] || echo "fund-request: node $NODE costs $(tdvpn "$PICK_PRICE") tDVPN/GB, above the cap $(tdvpn "$PRICE_CAP"): connect.sh will ask for MAX_PRICE=$(tdvpn "$PICK_PRICE")" >&2
+else
+  # the minimum is only a hint: a node list jq cannot read falls back to p75 (logged), never ends the script
+  pick_node "$NODES" || { echo "fund-request: could not pick from the node list; minimum uses p75" >&2; PICK=""; }
+  if [ -n "$PICK" ]; then PICK_PRICE=${PICK#* }
+  else
+    PICK_PRICE=$(printf '%s' "$NODES" | jq -r '[.[].value.channel_price_per_gb | numbers] | min // empty' 2>/dev/null) || PICK_PRICE=""
+    if [ -n "$PICK_PRICE" ]; then echo "fund-request: no $PROTOCOL node at or under the cap $(tdvpn "$PRICE_CAP") tDVPN/GB; counting the cheapest one, $(tdvpn "$PICK_PRICE"): connect.sh will ask for MAX_PRICE=$(tdvpn "$PICK_PRICE")" >&2
+    else PICK_PRICE=$P75; echo "fund-request: no $PROTOCOL node with a price; minimum uses $(tdvpn "$P75") tDVPN/GB" >&2; fi
+  fi
+fi
+if [ -n "${ESCROW:-}" ]; then
+  DEPOSIT=$ESCROW; BLOCK=$(( (PICK_PRICE + 9) / 10 ))
+  if [ "$DEPOSIT" -lt "$BLOCK" ]; then
+    echo "fund-request: ESCROW=$ESCROW is below the node's first 100 MB block, $BLOCK base units: counting that" >&2; DEPOSIT=$BLOCK
+  fi
+  ASK=$((2 * DEPOSIT))
+else
+  DEPOSIT=$((PICK_PRICE * UNITS))
+  if [ "$PICK_PRICE" -gt "$P75" ]; then ASK=$((2 * DEPOSIT)); else ASK=$((2 * P75 * UNITS)); fi
+fi
+MIN_DVPN=${MIN_DVPN:-$DEPOSIT}
+WANT_DVPN=${WANT_DVPN:-$ASK}
+echo "fund-request: minimum $MIN_DVPN base units ($(tdvpn "$MIN_DVPN") tDVPN), ask $(tdvpn "$WANT_DVPN") tDVPN" >&2
+CONNECT="${CMD_PRE}sh direct/connect.sh"   # with this run's settings: they decide the deposit that was just checked
 MIN_OWNER_SOL=${MIN_OWNER_SOL:-5000000}
 MIN_DEVICE_SOL=${MIN_DEVICE_SOL:-10000000}
 
@@ -58,19 +81,20 @@ check() {
 }
 
 if check; then
-  summary true fund-request "sh direct/connect.sh" "\"then\":\"sh direct/connect.sh --yes\",\"owner\":\"$OWNER\",\"device\":\"$DEVICE\",\"funded\":true"
+  summary true fund-request "$CONNECT" "\"then\":\"$CONNECT --yes\",\"owner\":\"$OWNER\",\"device\":\"$DEVICE\",\"funded\":true"
   exit 0
 fi
 if [ "${ARG_wait:-0}" = 1 ]; then
   i=0
   while [ $i -lt 60 ]; do sleep 30; i=$((i + 1)); if check; then
-    summary true fund-request "sh direct/connect.sh" "\"then\":\"sh direct/connect.sh --yes\",\"owner\":\"$OWNER\",\"device\":\"$DEVICE\",\"funded\":true"; exit 0; fi
+    summary true fund-request "$CONNECT" "\"then\":\"$CONNECT --yes\",\"owner\":\"$OWNER\",\"device\":\"$DEVICE\",\"funded\":true"; exit 0; fi
   done
 fi
 # The owner alone holds enough tDVPN and SOL for both keys: move the device's share yourself
-NEXT="sh direct/fund-request.sh --wait"
+NEXT="${CMD_PRE}sh direct/fund-request.sh --wait"
 if [ "$OD" -ge "$MIN_DVPN" ] && [ "$DL" -lt "$MIN_DEVICE_SOL" ] && [ "$OL" -ge $((MIN_OWNER_SOL + 20000000 + 5000)) ]; then
   NEXT="sh direct/fund-device.sh --sol 0.02 --yes"
+  [ -z "$CMD_PRE" ] || NEXT="$NEXT && ${CMD_PRE}sh direct/fund-request.sh"
 fi
 printf '{"ok":false,"step":"fund-request","code":"not-funded","money":"none","moneyNote":"Nothing was paid.","error":"owner %s tDVPN base units + %s lamports (minimum %s + %s), device %s lamports (wants %s)","owner":"%s","device":"%s","funded":false,"next":"%s"}\n' \
   "$OD" "$OL" "$MIN_DVPN" "$MIN_OWNER_SOL" "$DL" "$MIN_DEVICE_SOL" "$OWNER" "$DEVICE" "$NEXT"

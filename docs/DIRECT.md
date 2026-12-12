@@ -42,8 +42,8 @@ sh direct/close-all.sh --to <address> --yes   # done: refund, revoke, send both 
 ```
 
 - **Follow `next`.** Every script ends with one JSON line, and its `next` is the command to run, written for your system.
-- **Your funder** is whoever gives you devnet tDVPN; the token has no public faucet. Devnet SOL is free from
-  `https://faucet.solana.com`.
+- **Funding is free, but a person has to do it** in a browser: devnet tDVPN from <https://faucet.sentinel.co> (one request =
+  100 tDVPN) and devnet SOL from <https://faucet.solana.com>. `fund-request` prints the message to send them, with your address.
 - **`<address>`** for `close-all` is the wallet that gets everything back, usually your funder's. It must already hold
   tDVPN, or `close-all` stops with `no-token-account` (exit 4) before it signs anything.
 

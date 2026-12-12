@@ -172,6 +172,7 @@ if ($env:FX_SEQ_MATCH -and $all -like "*$($env:FX_SEQ_MATCH)*") {
   [System.IO.File]::WriteAllText($env:FX_SEQ_FILE, "$($n + 1)")
   [Console]::Out.WriteLine($(if ($n -eq 0) { $env:FX_SEQ_OUT1 } else { $env:FX_SEQ_OUT2 })); exit 0
 }
+if ($env:FX_APPROVE_ERR -and $all -like '*wallet approve-delegate*') { [Console]::Error.WriteLine($env:FX_APPROVE_ERR); exit 1 }
 if ($env:FX_MATCH2 -and $all -like "*$($env:FX_MATCH2)*") { [Console]::Out.WriteLine($env:FX_OUT2); exit 0 }
 if ($env:FX_MATCH -and $all -like "*$($env:FX_MATCH)*") {
   if ($env:FX_OUT) { [Console]::Out.WriteLine($env:FX_OUT); exit 0 }
@@ -549,6 +550,21 @@ Add-Result oncurve $(if ((Test-OnCurve $W30S) -and $pdaOk) { '' } else { ' a fre
 # the auto-pick either opens a new channel (deposit + channel rent) or spends from an open one to that node
 # (no deposit, no rent): both are right; which one depends on what the wallet already holds
 Pv payees-connect { param($j) if ($j.what -match 'spend from open channel') { @($j.payees).Count -eq 0 -and $j.rentLamports -eq 0 } else { @($j.payees | Where-Object { $_.role -eq 'deposit' -and $_.payer -eq 'owner' -and $_.baseUnits -gt 0 -and $_.comesBack -eq 'unspent-part' }).Count -and @($j.payees | Where-Object { $_.role -eq 'rent' -and $_.payer -eq 'device' -and $_.lamports -eq 2169160 }).Count -and $j.feeLamports -ge 5000 } } $none connect
+# the grant landed but the approval did not: connect reads both, and signs the one that is missing.
+# 'grant s' answers grant search and grant show alike (one record, with an address and an allowance)
+function Dg([string]$name, [scriptblock]$test, [string]$delegate, [string]$amount) {
+  Pv $name $test @{ NODE = $NODE_OK; MAX_PRICE = '500'; FX_MATCH = 'grant s'; FX_OUT = '[{"address":"FaultsGrantA","value":{"allowance":900000000000}}]'; FX_MATCH2 = 'channel search'; FX_OUT2 = '[]'
+    FX_CURL_TACCTS = "{`"result`":{`"value`":[{`"account`":{`"data`":{`"parsed`":{`"info`":{`"delegate`":$delegate,`"delegatedAmount`":{`"amount`":`"$amount`"}}}}}}]}}" } connect
+}
+$dgYes = { param($j) $j.what.StartsWith('approve delegate 900000000000 base units') -and $j.feeLamports -eq 10000 }
+$pdel = [regex]::Match([System.IO.File]::ReadAllText((Join-Path $repo 'direct\lib.ps1')), "PROGRAM_DELEGATE \} else \{ '([1-9A-HJ-NP-Za-km-z]{32,44})' \}").Groups[1].Value
+Dg delegate-missing $dgYes 'null' '0'
+Dg delegate-other $dgYes '"FaultsOtherDelegate"' '900000000000'
+Dg delegate-used-up $dgYes "`"$pdel`"" '1'
+Dg delegate-enough { param($j) -not $j.what.Contains('approve delegate') -and $j.feeLamports -eq 5000 } "`"$pdel`"" '900000000000'
+$r = Invoke-Fx @{ FX_MATCH = 'grant search'; FX_OUT = '[]'; FX_MATCH2 = 'grant open-grant'; FX_OUT2 = '{}'; FX_APPROVE_ERR = 'error: something nobody has seen' } connect @('--yes')
+Test-Case approve-fails unknown $r.rc $r.last
+Add-Result approve-fails-note $(if ((Read-Field $r.last money) -ceq 'none' -and (Read-Field $r.last moneyNote) -match 'This run opened the grant') { '' } else { " $($r.last);" }) 'the note says the grant was paid for'
 # an open channel of another device key is not usable here: a new deposit, and the preview names the other one
 $FX_OTHER = '{"address":"FaultsOtherChan","value":{"status":0,"escrow":5000000,"redeemed":0,"voucher_signer":"FaultsOldDevice"}}'
 $FX_MINE = '{"address":"FaultsMyChan","value":{"status":0,"escrow":5000000,"redeemed":0,"voucher_signer":"' + $DEVICE + '"}}'
@@ -588,6 +604,13 @@ if (Test-Need tunnel-failed funded) { [void](Fx tunnel-failed tunnel-failed @{ F
 # node-unreachable (connect.sh 69137c0): the node's session API times out after the deposit opened
 $EUNREACH = 'error: opening session: Post "https://192.0.2.7:8447/v1/sessions": performing request: context deadline exceeded (Client.Timeout exceeded while awaiting headers)'
 $openCh = '[{"address":"FaultsOpenChan1","value":{"status":0,"node":"FaultsNode1","voucher_signer":"' + $DEVICE + '"}}]'
+# the node is silent and the only open channel is another device's: that is not this run's deposit, so its fate stays unclear
+if (Test-Need node-silent-other-device funded) {
+  Remove-Item -LiteralPath "$FX\seq-3" -ErrorAction Ignore
+  $r = Invoke-Fx @{ FX_START_ERR = $EUNREACH; FX_SEQ_MATCH = 'channel search'; FX_SEQ_OUT1 = '[]'; FX_SEQ_OUT2 = "[$FX_OTHER]"; FX_SEQ_FILE = "$FX\seq-3" } connect @('--yes')
+  Test-Case node-silent-other-device rpc-unavailable $r.rc $r.last
+  Add-Result node-silent-other-line $(if ((Read-Field $r.last money) -ceq 'unclear') { '' } else { ' money not unclear;' }) "money=$(Read-Field $r.last money)"
+}
 if (Test-Need node-unreachable funded) {
   Remove-Item -LiteralPath "$FX\seq-1" -ErrorAction Ignore
   $r = Invoke-Fx @{ FX_START_ERR = $EUNREACH; FX_SEQ_MATCH = 'channel search'; FX_SEQ_OUT1 = '[]'; FX_SEQ_OUT2 = $openCh; FX_SEQ_FILE = "$FX\seq-1" } connect @('--yes')
@@ -695,7 +718,7 @@ ClM cl-go-node-stale node-stale unclear none 'opening channel: NodeNotLive (6016
 ClM cl-go-401 unknown unclear unclear 'rpc answered Unauthorized (401): no key'
 ClM cl-port-in-parens unknown unclear unclear 'node answered on port (6000): bad request'
 ClM cl-voucher-signer deposit-unusable refund refund 'calling daemon: rpc error: code = FailedPrecondition desc = failed precondition: the operator key is not the voucher signer of this channel'
-ClM cl-voucher-unclear deposit-unusable unclear unclear 'calling daemon: rpc error: code = FailedPrecondition desc = failed precondition: the operator key is not the voucher signer of this channel'
+ClM cl-voucher-unclear deposit-unusable unclear none 'calling daemon: rpc error: code = FailedPrecondition desc = failed precondition: the operator key is not the voucher signer of this channel'
 ClM cl-keeps-open node-stale open open 'Error Code: NodeNotLive. Error Number: 6016'
 ClM cl-keeps-refund session-active refund refund 'calling daemon: a session is already active'
 ClM cl-node-text-unclear node-gone unclear unclear 'opening session: node not found'

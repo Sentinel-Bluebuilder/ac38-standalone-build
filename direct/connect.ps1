@@ -115,7 +115,19 @@ Invoke-Direct {
   $other = if ($channel) { '' } else { [string](@($chs | Where-Object { $_.value.status -eq 0 }) | Select-Object -First 1).address }
   if (-not $channel -and [long]$LEFT -lt $escrow) { Fail $E_OPERATOR spending-limit "grant allowance $LEFT < escrow $escrow" (Get-RaiseCapCmd) none }
 
+  # the grant can exist without its approval (a run that stopped between the two): sign only the missing one
+  $approve = 0L
+  if ($GRANT -and -not $channel) {
+    $deleg = Get-DelegateLeft $owner
+    if ($null -eq $deleg) { Write-Note 'warning: going on without knowing the approval; if it is missing, the deposit is refused' }
+    elseif ($deleg -lt $escrow) { $approve = [long]$LEFT }
+  }
+
   $what = ''
+  if ($approve) {
+    $what = "approve delegate $approve base units ($(Format-Tdvpn $approve) tDVPN = what grant $GRANT has left; the wallet's approval now covers $(Format-Tdvpn $deleg), too little for this deposit); "
+    Add-FeeTx 1   # wallet approve-delegate, signed by the owner
+  }
   if (-not $GRANT) {
     $what = "open grant cap $allowance + delegate $allowance base units ($(Format-Tdvpn $allowance) tDVPN = 10 deposits at this price, a running total that closes do not give back; ALLOWANCE=<base units> sets another) (owner pays ~0.0017 SOL rent, back on close-grant); "
     Add-Payee rent "new grant account (program $PROGRAM_ID)" 0 $RENT_GRANT yes owner
@@ -137,16 +149,19 @@ Invoke-Direct {
   Confirm $what $self
 
   # --- 1. grant + delegate ---
-  $note = ''
   if (-not $GRANT) {
     [void](Invoke-Try none sentinel-dvpn @('grant', 'open-grant', '--grantee', $device, '--target', $ANY_TARGET, '--permissions', $PERMISSIONS, '--never-expires', '--allowance', "$allowance"))
+    $script:PAID_NOTE = 'No tDVPN was paid and no deposit is open. This run opened the grant (about 0.0017 SOL rent plus a fee); it stays, and the next connect signs the approval that is missing. close-all.ps1 returns the rent.'
     Start-Sleep -Seconds 7   # 7 s between transactions of one wallet
     [void](Invoke-Try none sentinel-dvpn @('wallet', 'approve-delegate', '--amount-base-units', "$allowance"))
-    $note = 'No tDVPN was paid and no deposit is open. This run signed the grant and the delegate (about 0.0017 SOL rent plus two fees); they stay for the next connect, and close-all.ps1 returns the rent.'
+    $script:PAID_NOTE = 'No tDVPN was paid and no deposit is open. This run signed the grant and the delegate (about 0.0017 SOL rent plus two fees); they stay for the next connect, and close-all.ps1 returns the rent.'
+  } elseif ($approve) {
+    [void](Invoke-Try none sentinel-dvpn @('wallet', 'approve-delegate', '--amount-base-units', "$approve"))
+    $script:PAID_NOTE = 'No tDVPN was paid and no deposit is open. This run signed the approval (one fee, 0.000005 SOL); it stays for the next connect.'
   }
 
   # --- 2. daemon: starts only once the grant exists ---
-  Start-Daemon $note
+  Start-Daemon $PAID_NOTE
 
   # --- 2b. OpenVPN needs its "OpenVPN Wintun" adapter (UPSTREAM-GAPS #27/#57: an AmneziaWG or Xray session can delete it) ---
   if ($PROTOCOL -eq 'openvpn') {

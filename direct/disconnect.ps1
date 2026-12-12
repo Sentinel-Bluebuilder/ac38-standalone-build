@@ -34,7 +34,7 @@ Invoke-Direct {
     Fail $E_OTHER tunnel-closing "interface $($ad.Name) is still up after stop" "Restart-Service -Name '$SERVICE'" refund `
       "No new money was spent ($spent base units used so far); the unused escrow is still held: $(D refund '--yes') returns it."
   }
-  Out-Summary disconnect (D refund) ([ordered]@{ alternatives = @((Get-Carry (D connect))); note = 'refund.ps1 gets the unspent escrow back; connect.ps1 starts a new session'
+  Out-Summary disconnect (D refund) ([ordered]@{ alternatives = @((Get-Carry (D connect))); note = 'refund.ps1 gets the unspent escrow back; connect.ps1 starts a new session; spent is measured use: the node may collect up to the 100 MB blocks already signed'
       session = $session; spent = $spent; ip = $ip; tunnel = 'down' })
   exit 0
 }
