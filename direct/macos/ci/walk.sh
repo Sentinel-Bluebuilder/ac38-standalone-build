@@ -150,6 +150,19 @@ if [ "$RC" = 0 ] && [ "$MODE" = checks ]; then
     echo "probe: owner -> device key in $OWN_FILE" | tee -a "$EV/rpc.txt" >&2
     sudo sed -i '' "s/^\(owner[ ]*=[ ]*['\"]\)$OWN_ADDR/\1$DEV_ADDR/" "$OWN_FILE"
     [ -z "${RPC_URL:-}" ] || step daemon-start-private-rpc 0 probe_start daemon-start-private-rpc
+    # what the scripts' own test sees: [ -S socket ] as this user, against root's view, until they agree (max 240 s).
+    # The folder is root:sentinel-dvpn, so the user's view depends on when macOS applies the new group membership
+    {
+      sudo ls -lde "/Library/Application Support/sentinel-dvpn" "$HOME_C1" "$HOME_C1/daemon.sock"; id
+      i=0; while [ $i -le 240 ]; do
+        u=no; [ ! -S "$HOME_C1/daemon.sock" ] || u=yes; w=no; [ ! -w "$HOME_C1/daemon.sock" ] || w=yes
+        r=no; ! sudo test -S "$HOME_C1/daemon.sock" || r=yes
+        echo "t=$i s since the first look: root sees the socket: $r; user sees it: $u; user can write it: $w; member: $(dseditgroup -o checkmember -m "$(id -un)" sentinel-dvpn 2>&1 | head -1)"
+        [ "$u$w" != yesyes ] || break
+        sleep 10; i=$((i + 10))
+      done
+      id
+    } > "$EV/socket-view.txt" 2>&1
     set_rpc https://api.devnet.solana.com wss://api.devnet.solana.com || echo "probe: could not set the public RPC" | tee -a "$EV/rpc.txt" >&2
     step daemon-start-public-rpc 0 probe_start daemon-start-public-rpc
   else
