@@ -43,8 +43,8 @@ TX_GAP=${TX_GAP:-7}
 WALK_ESCROW=${WALK_ESCROW:-10000000}
 WALK_ALLOWANCE=${WALK_ALLOWANCE:-100000000}
 WALK_MAX_PRICE=${WALK_MAX_PRICE:-100}
-# seconds for the daemon's socket: launchd restarts a daemon that exited only after its 20 s throttle (30 s is one try)
-WALK_DAEMON_WAIT=${WALK_DAEMON_WAIT:-90}
+# seconds for the daemon's socket: the scripts' own default, so a longer wait here cannot hide a late socket
+WALK_DAEMON_WAIT=${WALK_DAEMON_WAIT:-30}
 [ -n "${BUNDLE_DIR:-}${BUNDLE_URL:-}" ] || { echo "set BUNDLE_DIR or BUNDLE_URL" >&2; exit 3; }
 [ "$(stat -f %Lp "$KEYFILE")" = 600 ] || { echo "KEYFILE must be mode 600" >&2; exit 3; }
 mkdir -p "$EV"; : > "$EV/steps.jsonl"; rm -f "$EV/.closed"
@@ -254,7 +254,7 @@ if [ "$RC" = 0 ] && [ "$MODE" = walk ]; then
   done
 
   # ─── 3b. faults.sh (no money; it stops, restarts and reinstalls the daemon): only now is a daemon running ───
-  [ "$KEEP" = 1 ] || step faults 0 env LOG="$EV/faults.log" BUNDLE_DIR="${BUNDLE_DIR:-}" sh direct/faults.sh
+  [ "$KEEP" = 1 ] || step faults 0 env ESCROW=5000000 LOG="$EV/faults.log" BUNDLE_DIR="${BUNDLE_DIR:-}" sh direct/faults.sh
   # faults.sh restarts the daemon itself; if it stopped part-way, start it again so close-all still has one
   if [ "$KEEP" = 0 ] && ! sudo launchctl print system/co.sentinel.direct.sentinel-dvpnd.c1 2>/dev/null | grep -q "state = running"; then
     echo "after faults: the daemon is not running; kickstart" | tee -a "$EV/faults-after.txt" >&2
