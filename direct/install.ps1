@@ -173,7 +173,13 @@ Invoke-Direct {
   # a running service holds the daemon file open: stop it first (a re-install over a live session ends it)
   $svc = Get-Service -Name $SERVICE -ErrorAction SilentlyContinue
   $wasRunning = ($svc -and $svc.Status -ne 'Stopped')
-  if ($wasRunning) { Invoke-Step $E_OTHER install-failed "Get-Service -Name '$SERVICE'" none sc.exe @('stop', $SERVICE); (Get-Service -Name $SERVICE).WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30)) }
+  if ($wasRunning) {
+    $svcPid = [int](Get-CimInstance Win32_Service -Filter "Name='$SERVICE'").ProcessId
+    Invoke-Step $E_OTHER install-failed "Get-Service -Name '$SERVICE'" none sc.exe @('stop', $SERVICE)
+    (Get-Service -Name $SERVICE).WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30))
+    # "Stopped" can come a moment before the process is gone, and until then its file cannot be replaced
+    for ($n = 0; $n -lt 30 -and $svcPid -and (Get-Process -Id $svcPid -ErrorAction SilentlyContinue); $n++) { Start-Sleep -Seconds 1 }
+  }
   [void](New-Item -ItemType Directory -Force -Path $KIT_BIN)
   foreach ($exe in $dvpnd, $cli, $bridge) {
     Write-Cmd "Copy-Item -LiteralPath $(Q $exe.FullName) -Destination $(Q $KIT_BIN)"
