@@ -35,6 +35,20 @@ Invoke-Direct {
 
   $owner = Get-OwnerAddress
   $device = Get-DeviceAddress
+  # The daemon deposits from the tokens of the owner in ITS config, whatever key signs here. With another key this run
+  # would sign a grant that the daemon never uses: refused before the preview, and so before anything is signed.
+  # Only here: refund, disconnect, status and close-all must keep working in that state
+  $instOwner = Get-InstanceOwner 'nothing was signed'
+  if (-not $instOwner) { Fail $E_OTHER install-failed "cannot read the owner of instance $INSTANCE from $INSTANCE_CFG (no such file); nothing was signed" (D install) none }
+  # the CLI signs with its own key file and does not read OWNER_KEYFILE: another key there is refused, not ignored
+  $signer = $owner
+  if ($env:OWNER_KEYFILE) {
+    try { $signer = Get-KeyFileAddress $env:OWNER_KEYFILE }
+    catch { Fail $E_USAGE usage "OWNER_KEYFILE=$env:OWNER_KEYFILE is not a 64-number Solana keypair array; nothing was signed" "(Get-Item $(Q $env:OWNER_KEYFILE)).Length" none }
+  }
+  foreach ($k in $signer, $owner) {
+    if ($k -cne $instOwner) { Fail $E_OTHER wrong-account "instance $INSTANCE ($INSTANCE_CFG) belongs to owner $instOwner, but your key is $k; nothing was signed. Put the key file of $instOwner back at $OWNER_KEY_DEFAULT" 'sentinel-dvpn key show owner' none }
+  }
 
   # --- plan (read-only) ---
   $sj = Get-ActiveSession none

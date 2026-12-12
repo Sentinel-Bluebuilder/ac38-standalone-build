@@ -68,6 +68,8 @@ Invoke-Direct {
   $WANT = @($PROTOCOLS | Where-Object { $SKIP -notcontains $_ })
 
   if ($env:KILL_SWITCH -and $env:KILL_SWITCH -cnotin 'on', 'off') { Fail $E_USAGE usage "KILL_SWITCH=$env:KILL_SWITCH is not on or off; nothing was changed" ((Unset KILL_SWITCH) + '; ' + $again) none }
+  # a retry keeps the choice: in a fresh shell a first install with on would otherwise end up off
+  if ($env:KILL_SWITCH) { $again = (SetEnv KILL_SWITCH $env:KILL_SWITCH) + '; ' + $again }
   # direct\RELEASE: the release these scripts came with. A rerun without BUNDLE_URL / BUNDLE_DIR uses it, with its pin:
   # the default release below could put other binaries over the installed ones
   $relFile = if ($env:RELEASE_FILE) { $env:RELEASE_FILE } else { Join-Path $HERE 'RELEASE' }
@@ -89,16 +91,11 @@ Invoke-Direct {
 
   # an existing instance belongs to the owner in its config: its device key and deposits hang on that owner, so it is
   # never made again for another one. Checked before anything is changed
-  $cfg = Join-Path $DAEMON_HOME 'config.toml'
-  $instOwner = ''
-  if (Test-Path -LiteralPath $cfg -PathType Leaf) {
-    $om = [regex]::Match([System.IO.File]::ReadAllText($cfg), '(?m)^\s*owner\s*=\s*[''"]([1-9A-HJ-NP-Za-km-z]{32,44})[''"]')
-    if (-not $om.Success) { Fail $E_OTHER install-failed "$cfg names no owner, so this run cannot tell whose instance $INSTANCE is; nothing was changed" "Get-Content -LiteralPath $(Q $cfg)" none }
-    $instOwner = $om.Groups[1].Value
-  }
-  function Assert-InstanceOwner([string]$addr, [string]$from, [string]$note = 'Nothing was paid and nothing was changed.') {
+  $cfg = $INSTANCE_CFG
+  $instOwner = Get-InstanceOwner 'nothing was changed'
+  function Assert-InstanceOwner([string]$addr, [string]$from, [string]$note = 'Nothing was changed.') {
     if (-not $instOwner -or $addr -ceq $instOwner) { return }
-    Fail $E_OTHER wrong-account "instance $INSTANCE belongs to owner $instOwner ($cfg), but $from is $addr. Use the key of $instOwner, or set INSTANCE to a new name" 'sentinel-dvpn key show owner' none $note
+    Fail $E_OTHER wrong-account "instance $INSTANCE ($cfg) belongs to owner $instOwner, but this run's owner ($from) is $addr. Put the key file of $instOwner back at $ownerDest" 'sentinel-dvpn key show owner' none $note
   }
 
   # --- 0. KEYFILE: an owner key file you already have (checked before anything is installed) ---
@@ -134,7 +131,7 @@ Invoke-Direct {
       try { $have = Get-KeyFileAddress $ownerDest } catch { Write-Note "owner key not read here ($($_.Exception.Message)); its address is compared again below" }
       if ($have) { Assert-InstanceOwner $have $ownerDest }
     } else {
-      Fail $E_OPERATOR no-wallet "instance $INSTANCE belongs to owner $instOwner, and there is no owner key at $ownerDest; a new key would not fit this instance, so none was made. Import that owner's key file: next does it (put its path in KEYFILE)" ((SetEnv KEYFILE 'C:\path\to\your-key.json') + '; ' + $again) none 'Nothing was paid and nothing was changed.'
+      Fail $E_OPERATOR no-wallet "instance $INSTANCE belongs to owner $instOwner, and there is no owner key at $ownerDest; a new key would not fit this instance, so none was made. Import that owner's key file: next does it (put its path in KEYFILE)" ((SetEnv KEYFILE 'C:\path\to\your-key.json') + '; ' + $again) none 'Nothing was changed.'
     }
   }
 
@@ -332,7 +329,11 @@ Invoke-Direct {
   if ($ksWant) {
     Write-Cmd "set kill_switch = '$ksWant' in $cfg"
     $text = [regex]::Replace($text, '(?m)^kill_switch\s*=[^\r\n]*', "kill_switch = '$ksWant'")
-    [System.IO.File]::WriteAllText($cfg, $text, (New-Object System.Text.UTF8Encoding($false)))
+    try { [System.IO.File]::WriteAllText($cfg, $text, (New-Object System.Text.UTF8Encoding($false))) }
+    catch {
+      # the instance is there now, so a plain rerun would keep the daemon's own default, on: this retry names the value
+      Fail $E_OTHER install-failed "could not write kill_switch = '$ksWant' to ${cfg}: $($_.Exception.Message)" ((SetEnv KILL_SWITCH $ksWant) + '; ' + (D install)) none
+    }
   }
   $ks = [regex]::Match([System.IO.File]::ReadAllText($cfg), '(?m)^kill_switch\s*=\s*[''"]?([^''"\s#]*)').Groups[1].Value   # as it is in the file now
   Write-Note "kill_switch = '$ks'$(if (-not $ksWant) { ' (kept; KILL_SWITCH=on or off changes it)' })"
@@ -366,7 +367,7 @@ Invoke-Direct {
 
   & $ExitExtra; $script:ExitExtra = $null
   $device = Get-DeviceAddress
-  Out-Summary install (D fund-request) ([ordered]@{ note = "protocols ready: $($WANT -join ' '). kit in $KIT; kill_switch '$ks'; the daemon starts in connect.ps1, once the grant exists. Run the scripts from an administrator PowerShell; a non-admin shell reads the daemon after the next sign-in (sentinel-dvpn group)"
+  Out-Summary install (D fund-request) ([ordered]@{ note = "protocols ready: $($WANT -join ' '). kit in $KIT; kill switch: $ks. The daemon starts in connect.ps1, once the grant exists. Run the scripts from an administrator PowerShell; a non-admin shell reads the daemon after the next sign-in (sentinel-dvpn group)"
       owner = $owner; device = $device; instance = $INSTANCE })
   exit 0
 }

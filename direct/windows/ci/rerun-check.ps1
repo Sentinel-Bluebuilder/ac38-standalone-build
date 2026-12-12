@@ -27,10 +27,17 @@ function Invoke-Install([hashtable]$set) {
   $l = @([System.IO.File]::ReadAllLines("$o.out") | Where-Object { $_.Trim() })[-1]
   return @{ rc = $p.ExitCode; j = ($l | ConvertFrom-Json) }
 }
+function Invoke-Direct([string]$script, [string[]]$a) {   # connect or refund, with no setting but this machine's files
+  $script:K++; $o = "$tmp\$($script:K)-$script"
+  $p = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList (@('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "direct\$script.ps1") + $a) -RedirectStandardOutput "$o.out" -RedirectStandardError "$o.err" -NoNewWindow -Wait -PassThru
+  if ($env:EV) { foreach ($x in 'out', 'err') { Copy-Item -LiteralPath "$o.$x" -Destination (Join-Path $env:EV "rerun-$($script:K)-$script.$x") } }
+  $l = @([System.IO.File]::ReadAllLines("$o.out") | Where-Object { $_.Trim() })[-1]
+  return @{ rc = $p.ExitCode; j = ($l | ConvertFrom-Json); err = [System.IO.File]::ReadAllText("$o.err") }
+}
 # Test-Ks <name> <settings> <value in the config, with its quotes>: the install passes and its note gives that value
 function Test-Ks([string]$name, [hashtable]$set, [string]$want) {
   $r = Invoke-Install $set; $now = Get-Ks
-  Check $name ($r.rc -eq 0 -and $now -ceq $want -and "$($r.j.note)".Contains("kill_switch $want")) "exit $($r.rc), config $now"
+  Check $name ($r.rc -eq 0 -and $now -ceq $want -and "$($r.j.note)".Contains("kill switch: $($want.Trim("'")).")) "exit $($r.rc), config $now"
 }
 
 Check first-install-off ((Get-Ks) -ceq "'off'") (Get-Ks)
@@ -65,9 +72,24 @@ try {
   Check no-key-none-made (-not (Test-Path -LiteralPath $key))
   Copy-Item -LiteralPath $otherFile -Destination $key
   Test-Refusal local-key-differs @{} 1 wrong-account @($instOwner, $other)
+  # connect with the other key really in place, then refund, which must still answer
+  $c = Invoke-Direct connect @('--yes')
+  Check connect-foreign ($c.rc -eq 1 -and $c.j.code -ceq 'wrong-account' -and $c.j.money -ceq 'none' -and "$($c.j.error)".Contains($instOwner) -and "$($c.j.error)".Contains($other) -and $c.err -notmatch 'open-grant|approve-delegate|client start') "exit $($c.rc) $($c.j.code)"
+  $c = Invoke-Direct refund @()
+  Check refund-foreign ($c.rc -in 0, 2 -and $c.j.code -cne 'wrong-account') "exit $($c.rc) $($c.j.code) $($c.j.note)"
   Remove-Item -LiteralPath $key -Force
 } finally { Move-Item -LiteralPath "$key.away" -Destination $key -Force; Remove-Item -LiteralPath $otherFile -Force }
 Test-Ks same-owner-still-ok @{ OWNER = $instOwner } "'off'"
+
+$c = Invoke-Direct connect @()
+Check connect-own-preview ($c.rc -eq 2 -and $c.j.needsConfirm -eq $true) "exit $($c.rc) $($c.j.code)"
+$good = [System.IO.File]::ReadAllText($cfg)
+try {
+  [System.IO.File]::WriteAllText($cfg, ($good -replace '(?m)^owner\s*=[^\r\n]*', "owner = ''"), $utf8)
+  $c = Invoke-Direct connect @('--yes')
+  Check connect-owner-unread ($c.rc -eq 1 -and $c.j.code -ceq 'install-failed' -and $c.j.money -ceq 'none' -and $c.err -notmatch 'open-grant|approve-delegate|client start') "exit $($c.rc) $($c.j.code)"
+  Test-Refusal install-owner-unread @{} 1 install-failed @('config.toml')
+} finally { [System.IO.File]::WriteAllText($cfg, $good, $utf8) }
 
 Write-Output ('{"ok":' + $(if ($script:FAIL) { 'false' } else { 'true' }) + ',"step":"rerun-check","pass":' + $script:PASS + ',"fail":' + $script:FAIL + '}')
 if ($script:FAIL) { exit 1 } else { exit 0 }

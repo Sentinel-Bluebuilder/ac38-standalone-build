@@ -423,6 +423,21 @@ $open = "$FX\owner-open.json"; Copy-Item -LiteralPath $OWNER_KEY -Destination $o
 if (Test-Need key-acl-open funded) { [void](OkCase key-acl-open 0 'readable by' @{ OWNER_KEYFILE = $open; MIN_DVPN = '1'; MIN_OWNER_SOL = '1'; MIN_DEVICE_SOL = '1' } fund-request) }
 Pv key-open-warnings { param($j) @($j.warnings).Count -eq 1 -and $j.warnings[0] -match 'icacls' } @{ OWNER_KEYFILE = $open } connect
 [void](Fx insecure-key insecure-key @{ OWNER_KEYFILE = $open } connect @('--yes'))
+# the key that signs must be the owner of the instance (its config): with another one connect stops before the preview and
+# before anything is signed; getting money back still works
+$fs = New-Object byte[] 32; [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($fs)
+[byte[]]$fp = Get-Ed25519Public $fs
+[System.IO.File]::WriteAllText("$FX\k-foreign.json", '[' + ((@($fs) + @($fp)) -join ',') + ']')
+$fAddr = ConvertTo-Base58 $fp
+$fKey = @{ FX_MATCH = 'key show owner'; FX_OUT = "{`"public_key`":`"$fAddr`"}" }   # the CLI's own key is another one
+foreach ($w in @('connect-foreign-key', $fKey), @('connect-owner-keyfile', @{ OWNER_KEYFILE = "$FX\k-foreign.json" })) {
+  $r = Fx $w[0] wrong-account $w[1] connect @('--yes')
+  $er = [string](Read-Field $r.last error)
+  $signed = $r.err -match 'open-grant|approve-delegate|client start|sendTransaction'
+  Add-Result "$($w[0])-text" $(if ($er.Contains($fAddr) -and $er -match 'belongs to owner [1-9A-HJ-NP-Za-km-z]{32,44}' -and -not $signed) { '' } else { " signed=$signed $er;" }) 'both addresses named, no signing command ran'
+}
+Pv connect-owner-same { param($j) $j.needsConfirm -eq $true } @{ OWNER_KEYFILE = $OWNER_KEY } connect
+Pv refund-foreign-key { param($j) $j.needsConfirm -eq $true } ($fKey + @{ FX_MATCH2 = 'channel search'; FX_OUT2 = '[{"address":"FaultsChannelA","value":{"status":0,"escrow":5000000,"redeemed":0}}]' }) refund
 [void](Fx insecure-key-fund insecure-key @{ OWNER_KEYFILE = $open } fund-device @('--sol', '0.001', '--yes'))
 
 # --- funding ---

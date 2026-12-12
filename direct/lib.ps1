@@ -593,6 +593,18 @@ function Get-OwnerAddress {
   }
   return $a
 }
+# Get-InstanceOwner <what was not done>: the owner named in the instance's config.toml; '' when there is no config.
+# A config that cannot be read, or names no owner, is refused: never taken for a match
+$script:INSTANCE_CFG = Join-Path $DAEMON_HOME 'config.toml'
+function Get-InstanceOwner([string]$not) {
+  if (-not (Test-Path -LiteralPath $INSTANCE_CFG -PathType Leaf)) { return '' }
+  $why = 'it has no readable owner line'
+  try {
+    $m = [regex]::Match([System.IO.File]::ReadAllText($INSTANCE_CFG), '(?m)^owner\s*=\s*[''"]([1-9A-HJ-NP-Za-km-z]{32,44})[''"]')
+    if ($m.Success) { return $m.Groups[1].Value }
+  } catch { $why = $_.Exception.Message }
+  Fail $E_OTHER install-failed "cannot read the owner of instance $INSTANCE from $INSTANCE_CFG ($why); $not" "Get-Content -LiteralPath $(Q $INSTANCE_CFG)" none
+}
 # Get-DeviceAddress: the daemon's device key; missing -> no-device (install did not finish)
 function Get-DeviceAddress {
   $a = ''
