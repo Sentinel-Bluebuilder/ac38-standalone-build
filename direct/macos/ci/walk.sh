@@ -145,7 +145,7 @@ probe_start() {
 if [ "$RC" = 0 ] && [ "$MODE" = checks ]; then
   DEV_ADDR=$(printf '%s' "$LAST" | jq -r '.device // empty')
   OWN_ADDR=$(printf '%s' "$LAST" | jq -r '.owner // empty')
-  OWN_FILE=$(sudo grep -lE "^owner[ ]*=[ ]*['\"]$OWN_ADDR" "$HOME_C1"/*.toml 2>/dev/null | head -1)
+  OWN_FILE=$(sudo grep -rlE --include='*.toml' "^owner[ ]*=[ ]*['\"]$OWN_ADDR" "$HOME_C1" 2>/dev/null | head -1)   # root reads the folder, not a glob of ours
   if [ -n "$DEV_ADDR" ] && [ -n "$OWN_ADDR" ] && [ -n "$OWN_FILE" ]; then
     echo "probe: owner -> device key in $OWN_FILE" | tee -a "$EV/rpc.txt" >&2
     sudo sed -i '' "s/^\(owner[ ]*=[ ]*['\"]\)$OWN_ADDR/\1$DEV_ADDR/" "$OWN_FILE"
