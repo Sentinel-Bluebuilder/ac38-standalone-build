@@ -28,7 +28,7 @@ STEP=connect
 parse_args "$@"
 # settings are checked before anything is read or signed (usage, exit 3)
 check_settings
-need sentinel-dvpn; need jq; need curl
+need sentinel-dvpn; need jq; need curl; need python3
 
 PERMISSIONS=788529152            # 0x2f000000: the client permissions the daemon's doctor asks for
 ANY_TARGET=11111111111111111111111111111111
@@ -37,6 +37,21 @@ SELF="${CMD_PRE}sh direct/connect.sh"   # the preview's next: this run's setting
 
 OWNER=$(owner_address)
 DEVICE=$(device_address)
+# The daemon deposits from the tokens of the owner in ITS config, whatever key signs here. With another key this run
+# would sign a grant the daemon never uses, and could spend the first owner's tokens: refused before anything is signed.
+# Only here: refund, disconnect, status and close-all must keep working in that state.
+IOWNER=$(sudo cat "$CFG" 2>/dev/null | sed -nE "s/^owner *= *['\"]([1-9A-HJ-NP-Za-km-z]+)['\"].*/\1/p" | head -n 1) || IOWNER=""
+[ -n "$IOWNER" ] || fail "$E_OTHER" install-failed "cannot read the owner of instance $INSTANCE from $CFG; nothing was signed" "sudo grep -n owner '$CFG'" none
+# the Sentinel CLI signs with its own key file and does not read OWNER_KEYFILE: another key there is refused, not ignored
+SIGNER=$OWNER
+if [ -n "${OWNER_KEYFILE:-}" ]; then
+  SIGNER=$(python3 -I "$HERE/soltx.py" pubkey "$OWNER_KEYFILE" 2>/dev/null) \
+    || fail "$E_USAGE" usage "OWNER_KEYFILE=$OWNER_KEYFILE is not a 64-number Solana keypair array; nothing was signed" "wc -c '$OWNER_KEYFILE'" none
+fi
+for k in "$SIGNER" "$OWNER"; do
+  [ "$IOWNER" = "$k" ] || fail "$E_OTHER" wrong-account "instance $INSTANCE ($CFG) belongs to owner $IOWNER, but your key is $k; nothing was signed. Put the key file of $IOWNER back at ~/.sentinel-dvpn/keys/owner.json" \
+    "sentinel-dvpn key show owner" none
+done
 
 # ─── plan (read-only) ───
 ACTIVE=""; SJ=""

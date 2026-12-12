@@ -22,8 +22,10 @@
 #   4. puts sentinel-dvpnd + sentinel-dvpn in place
 #   5. sentinel-dvpnd init --instance c1 (client role, public devnet RPC). This creates the DEVICE
 #      key: a second key that signs and pays fees for the daemon. Your owner key never enters the daemon
-#   6. sets kill_switch = 'off' (see "Remote box" in docs/DIRECT.md: the upstream default 'on'
-#      drops all outbound traffic except the tunnel, which cuts SSH). KILL_SWITCH=on keeps it on
+#      An instance that is already there is kept; if its config names another owner: wrong-account, nothing changed
+#   6. a new instance gets kill_switch = 'off' (see "Remote box" in docs/DIRECT.md: the upstream default 'on' drops
+#      all outbound traffic except the tunnel, which cuts SSH). KILL_SWITCH=on or =off sets it; a rerun without
+#      KILL_SWITCH keeps what the instance has
 #   7. registers the service sentinel-dvpnd@c1 with the protocol programs on its PATH; connect.sh starts
 #      it once the grant exists (FOREGROUND=1: skip, run it yourself)
 #   8. adds the calling user to the sentinel-dvpn group, so the CLI can reach the daemon socket
@@ -31,7 +33,7 @@
 #
 # Env: KEYFILE=<path> (an owner key file you already have, e.g. funded: checked and copied in, see step 0),
 #      OWNER=<base58> (default: the calling user's "owner" key), BUNDLE_DIR, BUNDLE_URL, BUILD=1, SKIP_PROTOCOLS,
-#      KILL_SWITCH=on, FOREGROUND=1
+#      KILL_SWITCH=on|off, FOREGROUND=1
 #      Put them AFTER sudo (sudo KILL_SWITCH=on sh direct/install.sh): sudo drops variables set before it
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -48,6 +50,21 @@ CALLER=${SUDO_USER:-}
 for sp in ${SKIP_PROTOCOLS:-}; do
   case " $PROTOCOLS " in *" $sp "*) ;; *) fail "$E_USAGE" usage "SKIP_PROTOCOLS names $sp: not one of $PROTOCOLS" "sudo sh direct/install.sh" none ;; esac
 done
+case ${KILL_SWITCH:-} in ''|on|off) ;; *) fail "$E_USAGE" usage "KILL_SWITCH=$KILL_SWITCH: only on or off; nothing was changed" "sudo KILL_SWITCH=off sh direct/install.sh" none ;; esac
+KS_P=${KILL_SWITCH:+KILL_SWITCH=$KILL_SWITCH }   # a retry line keeps your choice
+
+# instance_owner_check <owner>: an instance is bound to the owner it was made for. With another owner key connect.sh
+# would sign a grant as that owner, and the daemon would still deposit from the first owner's tokens. Never re-init over
+# it either: the old device key may hold SOL and open deposits. Called before anything is installed, copied or created.
+instance_owner_check() {
+  [ -f "$CFG" ] || return 0
+  IOWNER=$(sed -nE "s/^owner *= *['\"]([1-9A-HJ-NP-Za-km-z]+)['\"].*/\1/p" "$CFG" | head -n 1)
+  [ -n "$IOWNER" ] || fail "$E_OTHER" install-failed "instance $INSTANCE exists, but $CFG names no owner" "sudo grep -n owner '$CFG'" none "Nothing was changed."
+  [ -n "$1" ] || fail "$E_OPERATOR" no-wallet "instance $INSTANCE ($CFG) belongs to owner $IOWNER, but you have no owner key file; no new key is made for it. Import the key file of that owner" \
+    "sudo ${KS_P}KEYFILE=/path/to/owner.json sh direct/install.sh" none "Nothing was changed."
+  [ "$IOWNER" = "$1" ] || fail "$E_OTHER" wrong-account "instance $INSTANCE ($CFG) belongs to owner $IOWNER, but this run's owner is $1" \
+    "sentinel-dvpn key show owner" none "Nothing was changed."
+}
 
 # ─── 0. KEYFILE=<path>: use an owner key file you already have (checked before anything is installed) ───
 # It must be a 64-number Solana keypair array with mode 600 (or 400). It is copied, mode 600, to the calling
@@ -55,20 +72,21 @@ done
 # Refused: another owner key already there (it is never overwritten), or OWNER= naming a different address.
 KEYFILE=${KEYFILE:-}
 if [ -n "$KEYFILE" ]; then
-  [ -n "$CALLER" ] || fail "$E_USAGE" usage "KEYFILE= needs sudo from a normal user (not a root shell)" "sudo KEYFILE=$KEYFILE sh direct/install.sh" none
+  [ -n "$CALLER" ] || fail "$E_USAGE" usage "KEYFILE= needs sudo from a normal user (not a root shell)" "sudo ${KS_P}KEYFILE=$KEYFILE sh direct/install.sh" none
   [ -f "$KEYFILE" ] || fail "$E_OPERATOR" keyfile-missing "KEYFILE=$KEYFILE is not a file; nothing was installed, and no new key is made in its place" \
     "ls -l $(dirname "$KEYFILE")" none
   KMODE=$(plat_mode "$KEYFILE")
   case $KMODE in 600|400) ;; *) fail "$E_SAFETY" key-unsafe "KEYFILE=$KEYFILE has mode $KMODE: other users can read it (it is a plain secret key)" \
-    "chmod 600 $KEYFILE && sudo KEYFILE=$KEYFILE sh direct/install.sh" none ;; esac
+    "chmod 600 $KEYFILE && sudo ${KS_P}KEYFILE=$KEYFILE sh direct/install.sh" none ;; esac
   need python3   # reads the key file's address; missing python3 is tool-missing, not "not a keypair"
   # the next shows only the file's size and type, never its bytes (it is a secret key)
   KADDR=$(python3 -I "$HERE/soltx.py" pubkey "$KEYFILE" 2>/dev/null) \
     || fail "$E_USAGE" usage "KEYFILE=$KEYFILE is not a 64-number Solana keypair array" "wc -c $KEYFILE" none
   [ -z "${OWNER:-}" ] || [ "$OWNER" = "$KADDR" ] \
-    || fail "$E_OTHER" wrong-account "KEYFILE=$KEYFILE is $KADDR, but OWNER=$OWNER" "sudo KEYFILE=$KEYFILE sh direct/install.sh" none
+    || fail "$E_OTHER" wrong-account "KEYFILE=$KEYFILE is $KADDR, but OWNER=$OWNER" "sudo ${KS_P}KEYFILE=$KEYFILE sh direct/install.sh" none
+  instance_owner_check "$KADDR"
   CHOME=$(plat_user_home "$CALLER")
-  [ -n "$CHOME" ] || fail "$E_OTHER" install-failed "cannot find the home folder of $CALLER" "sudo KEYFILE=$KEYFILE sh direct/install.sh" none
+  [ -n "$CHOME" ] || fail "$E_OTHER" install-failed "cannot find the home folder of $CALLER" "sudo ${KS_P}KEYFILE=$KEYFILE sh direct/install.sh" none
   CGROUP=$(plat_user_group "$CALLER")
   DEST=$CHOME/.sentinel-dvpn/keys/owner.json
   if [ -f "$DEST" ]; then
@@ -77,12 +95,26 @@ if [ -n "$KEYFILE" ]; then
       "sentinel-dvpn key show owner" none "Nothing was changed. Move that file away yourself if you mean to replace it."
     echo "KEYFILE: $DEST already holds $KADDR; keeping it" >&2
   else
-    step "$E_OTHER" install-failed "sudo KEYFILE=$KEYFILE sh direct/install.sh" none \
+    step "$E_OTHER" install-failed "sudo ${KS_P}KEYFILE=$KEYFILE sh direct/install.sh" none \
       install -d -m 700 -o "$CALLER" -g "$CGROUP" "$CHOME/.sentinel-dvpn" "$CHOME/.sentinel-dvpn/keys"
-    step "$E_OTHER" install-failed "sudo KEYFILE=$KEYFILE sh direct/install.sh" none \
+    step "$E_OTHER" install-failed "sudo ${KS_P}KEYFILE=$KEYFILE sh direct/install.sh" none \
       install -m 600 -o "$CALLER" -g "$CGROUP" "$KEYFILE" "$DEST"
   fi
   OWNER=$KADDR
+elif [ -f "$CFG" ]; then
+  # a rerun without KEYFILE: the owner it will use is OWNER=, else your own key file (section 5 reads the same one)
+  if [ -n "${OWNER:-}" ]; then
+    instance_owner_check "$OWNER"
+  elif [ -n "$CALLER" ]; then
+    CKEY=$(plat_user_home "$CALLER")/.sentinel-dvpn/keys/owner.json
+    if [ ! -f "$CKEY" ]; then
+      instance_owner_check ""   # section 5 would make a NEW owner key, which can never fit this instance
+    else
+      CADDR=$(sudo -u "$CALLER" sentinel-dvpn key show owner 2>/dev/null | jq -r '.public_key // empty' 2>/dev/null) || CADDR=""
+      if [ -n "$CADDR" ]; then instance_owner_check "$CADDR"
+      else echo "could not read the address of $CKEY yet; it is compared with the instance's owner after the CLI is installed" >&2; fi
+    fi
+  fi
 fi
 
 # ─── 1. CPU ───
@@ -116,11 +148,11 @@ mkdir -p "$B"
 if [ -n "$BUNDLE_DIR" ]; then
   [ -f "$BUNDLE_DIR/SHA256SUMS" ] || fail "$E_USAGE" usage "BUNDLE_DIR=$BUNDLE_DIR has no SHA256SUMS" "ls -l $BUNDLE_DIR" none
   plat_sha256_check "$BUNDLE_DIR/SHA256SUMS" "$BUNDLE_DIR" \
-    || fail "$E_SAFETY" checksum-mismatch "BUNDLE_DIR=$BUNDLE_DIR: a file differs from its SHA256SUMS (above); nothing installed" "env -u BUNDLE_DIR sudo sh direct/install.sh" none
+    || fail "$E_SAFETY" checksum-mismatch "BUNDLE_DIR=$BUNDLE_DIR: a file differs from its SHA256SUMS (above); nothing installed" "env -u BUNDLE_DIR sudo ${KS_P}sh direct/install.sh" none
   B=$BUNDLE_DIR
 elif [ -n "$BUNDLE_URL" ]; then
   # a retry keeps the bundle and its pin: without them it would install the direct-v1 release instead
-  BRETRY="sudo BUNDLE_URL=$BUNDLE_URL ${BUNDLE_SUMS_SHA256:+BUNDLE_SUMS_SHA256=$BUNDLE_SUMS_SHA256 }sh direct/install.sh"
+  BRETRY="sudo ${KS_P}BUNDLE_URL=$BUNDLE_URL ${BUNDLE_SUMS_SHA256:+BUNDLE_SUMS_SHA256=$BUNDLE_SUMS_SHA256 }sh direct/install.sh"
   BA=standalone-$OSN-$ARCH.tar.gz
   step "$E_NETWORK" download-failed "sleep 60 && $BRETRY" none curl -fsSL -o "$TMP/SHA256SUMS" "$BUNDLE_URL/SHA256SUMS"
   # BUNDLE_SUMS_SHA256 (get.sh passes it): the SHA-256 the release's SHA256SUMS must have. Set but empty is refused too
@@ -138,7 +170,7 @@ elif [ -n "$BUNDLE_URL" ]; then
   step "$E_NETWORK" download-failed "sleep 60 && $BRETRY" none curl -fsSL -o "$TMP/$BA" "$BUNDLE_URL/$BA"
   plat_sha256_check "$TMP/archive.sum" "$TMP" \
     || fail "$E_SAFETY" checksum-mismatch "$BA differs from $BUNDLE_URL/SHA256SUMS; nothing installed" "sleep 60 && $BRETRY" none
-  step "$E_OTHER" install-failed "sudo sh direct/install.sh" none tar -xzf "$TMP/$BA" -C "$B"
+  step "$E_OTHER" install-failed "sudo ${KS_P}sh direct/install.sh" none tar -xzf "$TMP/$BA" -C "$B"
   [ -f "$B/SHA256SUMS" ] || fail "$E_SAFETY" checksum-mismatch "$BA has no SHA256SUMS inside; nothing installed" "curl -fsSL $BUNDLE_URL/SHA256SUMS" none
   plat_sha256_check "$B/SHA256SUMS" "$B" \
     || fail "$E_SAFETY" checksum-mismatch "a file in $BA differs from its SHA256SUMS (above); nothing installed" "sleep 60 && $BRETRY" none
@@ -146,7 +178,7 @@ else
   # direct-v1: the two Sentinel binaries (direct/SHA256SUMS), plus the three protocol programs, pinned like the Linux app
   mkdir -p "$B/bin"
   if [ "${BUILD:-0}" = 1 ]; then
-    [ -n "$CALLER" ] || fail "$E_USAGE" usage "BUILD=1 needs sudo from a normal user" "sudo BUILD=1 sh direct/install.sh"
+    [ -n "$CALLER" ] || fail "$E_USAGE" usage "BUILD=1 needs sudo from a normal user" "sudo ${KS_P}BUILD=1 sh direct/install.sh"
     brc=0; run sudo -u "$CALLER" env PATH="$PATH" ARCHES="$ARCH" sh "$HERE/build.sh" >&2 || brc=$?
     case $brc in
       0) ;;
@@ -155,13 +187,13 @@ else
     esac
     for tool in sentinel-dvpnd sentinel-dvpn; do cp "./dist-build/$tool-linux-$ARCH" "$B/bin/$tool"; done
   else
-    step "$E_NETWORK" download-failed "sleep 60 && sudo sh direct/install.sh" none curl -fsSL -o "$TMP/SHA256SUMS" "$RELEASE_URL/SHA256SUMS"
+    step "$E_NETWORK" download-failed "sleep 60 && sudo ${KS_P}sh direct/install.sh" none curl -fsSL -o "$TMP/SHA256SUMS" "$RELEASE_URL/SHA256SUMS"
     for tool in sentinel-dvpnd sentinel-dvpn; do
-      step "$E_NETWORK" download-failed "sleep 60 && sudo sh direct/install.sh" none curl -fsSL -o "$TMP/$tool-linux-$ARCH" "$RELEASE_URL/$tool-linux-$ARCH"
+      step "$E_NETWORK" download-failed "sleep 60 && sudo ${KS_P}sh direct/install.sh" none curl -fsSL -o "$TMP/$tool-linux-$ARCH" "$RELEASE_URL/$tool-linux-$ARCH"
     done
     grep -E " [ *]?sentinel-dvpnd?-linux-$ARCH\$" "$TMP/SHA256SUMS" > "$TMP/bin.sum" || : > "$TMP/bin.sum"
     [ "$(wc -l < "$TMP/bin.sum")" -eq 2 ] && plat_sha256_check "$TMP/bin.sum" "$TMP" \
-      || fail "$E_SAFETY" checksum-mismatch "SHA-256 mismatch on the downloaded binaries; not installed" "sudo BUILD=1 sh direct/install.sh"
+      || fail "$E_SAFETY" checksum-mismatch "SHA-256 mismatch on the downloaded binaries; not installed" "sudo ${KS_P}BUILD=1 sh direct/install.sh"
     for tool in sentinel-dvpnd sentinel-dvpn; do cp "$TMP/$tool-linux-$ARCH" "$B/bin/$tool"; done
   fi
   [ "$OSN" = linux ] || fail "$E_USAGE" usage "macOS needs the standalone bundle (BUNDLE_URL= or BUNDLE_DIR=): the direct-v1 release is Linux only" "sh direct/install.sh --help" none
@@ -187,39 +219,40 @@ xray zip https://github.com/XTLS/Xray-core/releases/download/v26.3.27/Xray-linux
       continue
     fi
     pf=$TMP/$(basename "$pu")
-    step "$E_NETWORK" download-failed "sleep 60 && sudo sh direct/install.sh" none curl -fsSL --retry 3 -m 300 -o "$pf" "$pu"
+    step "$E_NETWORK" download-failed "sleep 60 && sudo ${KS_P}sh direct/install.sh" none curl -fsSL --retry 3 -m 300 -o "$pf" "$pu"
     echo "$ph  $(basename "$pf")" > "$TMP/$pn.sum"
     plat_sha256_check "$TMP/$pn.sum" "$TMP" \
-      || fail "$E_SAFETY" checksum-mismatch "$pu differs from its pinned SHA-256 $ph (the Linux app's pin); nothing installed" "sleep 60 && sudo sh direct/install.sh" none
+      || fail "$E_SAFETY" checksum-mismatch "$pu differs from its pinned SHA-256 $ph (the Linux app's pin); nothing installed" "sleep 60 && sudo ${KS_P}sh direct/install.sh" none
     case $pk in
       exe) cp "$pf" "$B/$pn/$pn" ;;
-      zip) step "$E_OTHER" install-failed "sudo sh direct/install.sh" none python3 -I -m zipfile -e "$pf" "$B/$pn"
-           [ -f "$B/$pn/$pn" ] || fail "$E_OTHER" install-failed "$(basename "$pf") holds no $pn program" "sudo sh direct/install.sh" none ;;
+      zip) step "$E_OTHER" install-failed "sudo ${KS_P}sh direct/install.sh" none python3 -I -m zipfile -e "$pf" "$B/$pn"
+           [ -f "$B/$pn/$pn" ] || fail "$E_OTHER" install-failed "$(basename "$pf") holds no $pn program" "sudo ${KS_P}sh direct/install.sh" none ;;
     esac
     chmod 755 "$B/$pn/$pn"
     echo "$ph" > "$B/$pn/.pin"
   done < "$TMP/pins"
 fi
 for tool in sentinel-dvpnd sentinel-dvpn; do
-  [ -f "$B/bin/$tool" ] || fail "$E_OTHER" install-failed "the bundle has no bin/$tool" "sudo sh direct/install.sh" none
+  [ -f "$B/bin/$tool" ] || fail "$E_OTHER" install-failed "the bundle has no bin/$tool" "sudo ${KS_P}sh direct/install.sh" none
 done
 
 # ─── 3. protocol programs ───
-step "$E_OTHER" install-failed "sudo sh direct/install.sh" none plat_pkgs "$B"
+step "$E_OTHER" install-failed "sudo ${KS_P}sh direct/install.sh" none plat_pkgs "$B"
 
 # ─── 4. the daemon and the CLI ───
 for tool in sentinel-dvpnd sentinel-dvpn; do
-  step "$E_OTHER" install-failed "sudo sh direct/install.sh" none plat_install_bin "$B/bin/$tool" "$tool"
+  step "$E_OTHER" install-failed "sudo ${KS_P}sh direct/install.sh" none plat_install_bin "$B/bin/$tool" "$tool"
 done
-step "$E_OTHER" install-failed "sudo sh direct/install.sh" none plat_link_cli
+step "$E_OTHER" install-failed "sudo ${KS_P}sh direct/install.sh" none plat_link_cli
 rm -rf "$TMP"; EXIT_EXTRA=""
 need jq
-step "$E_OTHER" install-failed "sudo BUILD=1 sh direct/install.sh" none sentinel-dvpn version
+step "$E_OTHER" install-failed "sudo ${KS_P}BUILD=1 sh direct/install.sh" none sentinel-dvpn version
 
 # ─── 5. owner address ───
 OWNER=${OWNER:-}
 if [ -z "$OWNER" ] && [ -n "$CALLER" ]; then
   OWNER=$(sudo -u "$CALLER" sentinel-dvpn key show owner 2>/dev/null | jq -r '.public_key // empty') || OWNER=   # never "null"
+  [ -z "$OWNER" ] || instance_owner_check "$OWNER"
   if [ -z "$OWNER" ]; then
     # first run: create the owner (wallet) key for the calling user, a plain file under ~/.sentinel-dvpn/keys
     OWNER=$(run sudo -u "$CALLER" sentinel-dvpn key new owner --unencrypted | jq -r ".public_key // empty") || OWNER=""   # empty -> no-wallet below
@@ -227,20 +260,23 @@ if [ -z "$OWNER" ] && [ -n "$CALLER" ]; then
     echo "  cp ~/.sentinel-dvpn/keys/owner.json /some/safe/place/owner.json && chmod 600 /some/safe/place/owner.json" >&2
   fi
 fi
-[ -n "$OWNER" ] || fail "$E_OPERATOR" no-wallet "no owner key: run 'sudo sh direct/install.sh' from your normal user (not a root shell), or pass OWNER=<address>" "sudo sh direct/install.sh"
+[ -n "$OWNER" ] || fail "$E_OPERATOR" no-wallet "no owner key: run 'sudo sh direct/install.sh' from your normal user (not a root shell), or pass OWNER=<address>" "sudo ${KS_P}sh direct/install.sh"
 
 # ─── 6. daemon instance ───
+NEW_INSTANCE=0
 if [ ! -f "$CFG" ]; then
-  step "$E_OTHER" install-failed "sudo sentinel-dvpnd init --instance $INSTANCE --owner $OWNER --plain-key && sudo sh direct/install.sh" none sentinel-dvpnd init --instance "$INSTANCE" --owner "$OWNER" --plain-key
+  NEW_INSTANCE=1
+  step "$E_OTHER" install-failed "sudo sentinel-dvpnd init --instance $INSTANCE --owner $OWNER --plain-key && sudo KILL_SWITCH=${KILL_SWITCH:-off} sh direct/install.sh" none sentinel-dvpnd init --instance "$INSTANCE" --owner "$OWNER" --plain-key
 else
   echo "instance $INSTANCE already exists ($CFG); keeping it" >&2
 fi
 
 # ─── 7. kill switch ───
-if [ "${KILL_SWITCH:-off}" = on ]; then
-  step "$E_OTHER" install-failed "sudo sh direct/install.sh" none plat_sed_i "s/^kill_switch = .*/kill_switch = 'on'/" "$CFG"
+KS=${KILL_SWITCH:-}; [ -n "$KS" ] || [ "$NEW_INSTANCE" = 0 ] || KS=off
+if [ -n "$KS" ]; then
+  step "$E_OTHER" install-failed "sudo KILL_SWITCH=$KS sh direct/install.sh" none plat_sed_i "s/^kill_switch = .*/kill_switch = '$KS'/" "$CFG"
 else
-  step "$E_OTHER" install-failed "sudo sh direct/install.sh" none plat_sed_i "s/^kill_switch = .*/kill_switch = 'off'/" "$CFG"
+  echo "kill switch: kept as it was (KILL_SWITCH=on or KILL_SWITCH=off changes it)" >&2
 fi
 grep '^kill_switch' "$CFG" >&2
 
@@ -268,12 +304,12 @@ if [ "$PRC" = 2 ]; then
   echo "warning: the daemon's doctor gave no rows; protocol programs were not checked by the daemon (connect.sh checks again)" >&2
 elif [ -n "$GAPS" ]; then
   fail "$E_USAGE" protocol-missing "installed, but the daemon cannot run: $(printf '%s' "$GAPS" | tr '\n' ';'). Leave a protocol out with SKIP_PROTOCOLS=\"<names>\"" \
-    "sudo sh direct/install.sh" none
+    "sudo ${KS_P}sh direct/install.sh" none
 else
   echo "protocols: the daemon finds the programs of:$WANT" >&2
 fi
 
 DEVICE=$(device_address)
 if [ "${FOREGROUND:-0}" = 1 ]; then NOTE="after connect.sh opened the grant, run in another shell: sudo sentinel-dvpnd run --instance $INSTANCE"; else NOTE="the daemon starts in connect.sh, once the grant exists. No new login needed: the scripts use sudo for the daemon socket until a NEW ssh session, or newgrp sentinel-dvpn, gives you the group"; fi
-NOTE="protocols ready:$WANT. $NOTE"
+NOTE="protocols ready:$WANT. kill switch: $(sed -nE "s/^kill_switch *= *['\"]([a-z]+)['\"].*/\1/p" "$CFG"). $NOTE"
 summary true install "sh direct/fund-request.sh" "\"note\":\"$(jstr "$NOTE")\",\"owner\":\"$OWNER\",\"device\":\"$DEVICE\",\"instance\":\"$INSTANCE\""

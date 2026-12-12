@@ -191,7 +191,8 @@ This section is about Linux. On every system the installer turns the kill switch
 established connections, so on a box you reach over SSH the SSH replies are dropped and you are locked out.
 
 `install.sh` therefore writes `kill_switch = 'off'` and says so. `sudo KILL_SWITCH=on sh direct/install.sh` (after `sudo`: sudo drops variables set before it)
-keeps it on; only do that on a machine you sit at. `allow_lan = false` and
+turns it on; only do that on a machine you sit at. A later rerun without `KILL_SWITCH` keeps the value you have;
+`KILL_SWITCH=off` turns it off again. `allow_lan = false` and
 `dns_servers = ['1.1.1.1','1.0.0.1']` (via `resolvectl`) are the other `[network]` settings in
 `/var/lib/sentinel-dvpn/c1/config.toml`. After you edit that file, restart the daemon:
 `sudo sentinel-dvpnd service restart --instance c1`.

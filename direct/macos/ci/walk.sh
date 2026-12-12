@@ -175,6 +175,23 @@ if [ "$RC" = 0 ] && [ "$MODE" = checks ]; then
       was=$now; sleep 5; i=$((i + 5))
     done ) > "$EV/folder-view.txt" 2>&1 &
   VIEW=$!
+  # expect <name> <rc> <code or -> <command...>: a step whose exit code (and code) is known beforehand; else the run fails
+  expect() {
+    local n=$1 wr=$2 wc=$3 c; shift 3
+    step "$n" 0 "$@"
+    c=$(printf '%s' "$LAST" | jq -r '.code // "-"' 2>/dev/null) || c="?"
+    if [ "$RC" = "$wr" ] && [ "$c" = "$wc" ]; then SUPERSEDED="$SUPERSEDED$N "
+    else echo "$n: exit $RC code $c, expected exit $wr code $wc" | tee -a "$EV/.probe-missing" "$EV/unexpected.txt" >&2; fi
+  }
+  # kill switch: set on, a rerun without KILL_SWITCH keeps it, then off again (the daemon is not running: nothing is blocked)
+  reinstall() { sudo KEYFILE="$KEYFILE" ${BUNDLE_DIR:+BUNDLE_DIR="$BUNDLE_DIR"} ${BUNDLE_URL:+BUNDLE_URL="$BUNDLE_URL"} "$@" sh direct/install.sh; }
+  ks_is() { sudo grep "^kill_switch = '$1'" "$CFG" >> "$EV/kill-switch.txt" 2>&1 || { echo "kill_switch is not $1 after $2" | tee -a "$EV/.probe-missing" "$EV/unexpected.txt" >&2; }; }
+  expect reinstall-ks-on 0 - reinstall KILL_SWITCH=on; ks_is on "KILL_SWITCH=on"
+  expect reinstall-ks-kept 0 - reinstall; ks_is on "a rerun without KILL_SWITCH"
+  expect reinstall-ks-off 0 - reinstall KILL_SWITCH=off; ks_is off "KILL_SWITCH=off"
+  # the normal preview (no --yes, signs nothing): it must get past the owner check and print its plan, exit 2
+  LAST=$INST
+  expect connect-preview 2 - env ESCROW="$WALK_ESCROW" ALLOWANCE="$WALK_ALLOWANCE" MAX_PRICE="$WALK_MAX_PRICE" sh direct/connect.sh
   step fund-request-preview 0 sh direct/fund-request.sh   # read-only, as the second step of a paid run (exit 4 = not funded, fine)
   SUPERSEDED="$SUPERSEDED$N "; LAST=$INST
   DEV_ADDR=$(printf '%s' "$LAST" | jq -r '.device // empty')
@@ -183,6 +200,9 @@ if [ "$RC" = 0 ] && [ "$MODE" = checks ]; then
   if [ -n "$DEV_ADDR" ] && [ -n "$OWN_ADDR" ] && [ -n "$OWN_FILE" ]; then
     echo "probe: owner -> device key in $OWN_FILE" | tee -a "$EV/rpc.txt" >&2
     sudo sed -i '' "s/^\(owner[ ]*=[ ]*['\"]\)$OWN_ADDR/\1$DEV_ADDR/" "$OWN_FILE"
+    # the control: the config now names another owner than the key here, so both must refuse
+    expect connect-other-owner 1 wrong-account sh direct/connect.sh
+    expect install-other-owner 1 wrong-account reinstall
     [ -z "${RPC_URL:-}" ] || step daemon-start-private-rpc 0 probe_start daemon-start-private-rpc
     # what the scripts' own test sees: [ -S socket ] as this user, against root's view, until they agree (max 240 s).
     # The folder is root:sentinel-dvpn, so the user's view depends on when macOS applies the new group membership

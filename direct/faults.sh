@@ -612,6 +612,19 @@ pv  channel-other-device '(.payees | any(.role == "deposit" and .payer == "owner
     NODE="$NODE_OK" MAX_PRICE=500 FX_MATCH='channel search' FX_OUT='[{"address":"FaultsOldChannel","value":{"status":0,"voucher_signer":"FaultsOldDevice"}}]' sh direct/connect.sh
 pv  channel-own-second   '.payees == [] and (.what | contains("spend from open channel FaultsOwnChannel"))' \
     NODE="$NODE_OK" MAX_PRICE=500 FX_MATCH='channel search' FX_OUT="[{\"address\":\"FaultsOldChannel\",\"value\":{\"status\":0,\"voucher_signer\":\"FaultsOldDevice\"}},{\"address\":\"FaultsOwnChannel\",\"value\":{\"status\":0,\"voucher_signer\":\"$DEV_ADDR\"}}]" sh direct/connect.sh
+# the instance belongs to another owner than the key that would sign: refused, in the preview already
+fx  connect-owner-differs wrong-account FX_MATCH='key show owner' FX_OUT="{\"public_key\":\"$NO_TA\"}" sh direct/connect.sh
+fx  connect-owner-differs-yes wrong-account FX_MATCH='key show owner' FX_OUT="{\"public_key\":\"$NO_TA\"}" sh direct/connect.sh --yes
+(umask 077; python3 -I -c 'import json, os; print(json.dumps(list(os.urandom(64))))' > "$FX/k-foreign.json")
+fx  connect-owner-keyfile wrong-account OWNER_KEYFILE="$FX/k-foreign.json" sh direct/connect.sh --yes
+fx_shred "$FX/k-foreign.json"
+fx  connect-config-other wrong-account FX_SUDO_MATCH=config.toml FX_SUDO_OUT="owner = '$NO_TA'" sh direct/connect.sh --yes
+fx  connect-config-unread install-failed FX_SUDO_MATCH=config.toml FX_SUDO_OUT='nothing to see' sh direct/connect.sh --yes
+for n in connect-owner-differs-yes connect-owner-keyfile connect-config-other connect-config-unread; do
+  if grep -qE 'open-grant|approve-delegate|client start' "$FX/$n.err"; then FAILN=$((FAILN + 1)); v="FAIL: $(grep -E 'open-grant|approve-delegate|client start' "$FX/$n.err" | head -n 1 | cut -c1-200)"; else PASS=$((PASS + 1)); v=PASS; fi
+  printf '%-22s nothing was signed (%s) | %s\n' owner-check-no-sign "$n" "$v" | tee -a "$LOG"
+done
+pv  connect-owner-same   '.needsConfirm == true' OWNER_KEYFILE="$OWNER_KEY" sh direct/connect.sh
 # SSH: warn when a login over SSH would get no route of its own, or only an IPv6 one; an IPv6 client is no route failure
 pv  ssh-not-from-session '.what | contains("WARNING: somebody is logged in over SSH")' SSH_CONNECTION= SSH_CLIENT= FX_PS='sshd: someone@pts/0' sh direct/connect.sh
 pv  ssh-listener-only    '.what | contains("WARNING") | not' SSH_CONNECTION= SSH_CLIENT= FX_PS='sshd: /usr/sbin/sshd -D [listener] 0 of 10-100 startups' sh direct/connect.sh
@@ -624,6 +637,8 @@ pv  payees-fund-dev  '.payees == [.payees[0]] and .payees[0].role == "transfer" 
 CH_OPEN="2$(printf "%042d" 0 | tr 0 1)"; CH_DUE="3$(printf "%042d" 0 | tr 0 1)"   # synthetic channels, built at run time
 FX_REFUND_CH="[{\"address\":\"$CH_OPEN\",\"value\":{\"status\":0,\"escrow\":2000,\"redeemed\":0,\"close_started_at\":0}},{\"address\":\"$CH_DUE\",\"value\":{\"status\":1,\"escrow\":1000000,\"redeemed\":12,\"close_started_at\":1}}]"
 pv  payees-refund    '(.payees | any(.role == "refund" and .payer == "program" and .baseUnits == 999988)) and (.payees | any(.role == "refund" and .lamports == 2169160)) and .feeLamports >= 15000 and .rentLamports == 0'     FX_MATCH='channel search' FX_OUT="$FX_REFUND_CH" sh direct/refund.sh
+# getting money back keeps working when the config names another owner
+pv  refund-config-other  '.payees | any(.role == "refund")' FX_SUDO_MATCH=config.toml FX_SUDO_OUT="owner = '$NO_TA'" FX_MATCH='channel search' FX_OUT="$FX_REFUND_CH" sh direct/refund.sh
 # --revoke closes every grant of the owner, a replaced device's too, and names each one (no channels here, so nothing waits)
 pv  revoke-all-grants '(.what | contains("close grant FaultsGrantA (another device: FaultsOldDevice") and contains("close grant FaultsGrantB")) and (.payees | any(.role == "refund" and .lamports == 2 * 1671320)) and .feeLamports >= 15000' \
     FX_MATCH='grant search' FX_OUT='[{"address":"FaultsGrantA","value":{"grantee":"FaultsOldDevice"}},{"address":"FaultsGrantB","value":{"grantee":"FaultsDevice"}}]' \
@@ -762,6 +777,11 @@ kf  release-file-used    download-failed   BUNDLE_DIR= RELEASE_FILE="$FX/RELEASE
 nx=$(printf '%s\n' "$out" | tail -1 | jq -r '.next // empty' 2>/dev/null)
 case $nx in *"BUNDLE_URL=https://127.0.0.1:9/direct-v2 BUNDLE_SUMS_SHA256=$(printf '%064d' 7) sh direct/install.sh"*) PASS=$((PASS + 1)); v=PASS ;; *) FAILN=$((FAILN + 1)); v="FAIL: next=$nx" ;; esac
 printf '%-22s the retry keeps the URL and the pin | %s\n' release-file-next "$v" | tee -a "$LOG"
+# a first install with KILL_SWITCH=on that fails half way: the retry line must not turn it into off
+kf  retry-kill-switch    download-failed   BUNDLE_DIR= RELEASE_FILE="$FX/RELEASE" KILL_SWITCH=on
+nx=$(printf '%s\n' "$out" | tail -1 | jq -r '.next // empty' 2>/dev/null)
+case $nx in *"sudo KILL_SWITCH=on BUNDLE_URL="*) PASS=$((PASS + 1)); v=PASS ;; *) FAILN=$((FAILN + 1)); v="FAIL: next=$nx" ;; esac
+printf '%-22s the retry keeps KILL_SWITCH=on | %s\n' retry-kill-switch-next "$v" | tee -a "$LOG"
 kf  release-file-override checksum-mismatch BUNDLE_DIR= RELEASE_FILE="$FX/RELEASE" BUNDLE_URL="file://$FX/brel" BUNDLE_SUMS_SHA256="$(printf '%064d' 0)"
 printf 'https://127.0.0.1:9/direct-v2\n' > "$FX/RELEASE"
 kf  release-file-one-line usage            BUNDLE_DIR= RELEASE_FILE="$FX/RELEASE"
@@ -770,6 +790,21 @@ kf  release-file-3-lines usage             BUNDLE_DIR= RELEASE_FILE="$FX/RELEASE
 printf 'http://127.0.0.1:9/x; id\n%064d\n' 7 > "$FX/RELEASE"
 kf  release-file-bad-url usage             BUNDLE_DIR= RELEASE_FILE="$FX/RELEASE"
 rm -rf "$FX/bdl" "$FX/brel" "$FX/RELEASE"
+kf  kill-switch-bad      usage         KILL_SWITCH=maybe
+# the instance's owner is another account: refused before anything is copied, downloaded or stopped
+kf  instance-owner-differs wrong-account OWNER="$NO_TA"
+IO_ME=$($REAL_DVPN key show owner | jq -r .public_key)
+printf '%s\n' "$out" | tail -1 | jq -e --arg a "$NO_TA" --arg b "$IO_ME" '(.error | contains($a) and contains($b)) and .moneyNote == "Nothing was changed."' >/dev/null 2>&1 \
+  && { PASS=$((PASS + 1)); v=PASS; } || { FAILN=$((FAILN + 1)); v="FAIL: $(printf '%s\n' "$out" | tail -1 | cut -c1-300)"; }
+printf '%-22s the refusal names both owners | %s\n' instance-owner-names "$v" | tee -a "$LOG"
+# an instance but no owner key (an empty home folder): no new key is made
+mkdir -p "$FX/nohome" "$FX/hbin"; printf '#!/bin/sh\n[ "$1" = passwd ] && echo "x:x:1:1::%s:/bin/sh"\n' "$FX/nohome" > "$FX/hbin/getent"; chmod 755 "$FX/hbin/getent"
+if [ "$(/usr/bin/uname -s)" = Linux ]; then
+  kf instance-no-key     no-wallet     PATH="$FX/hbin:$PATH"
+  kf instance-foreign-keyfile wrong-account KEYFILE="$FX/k-other.json" PATH="$FX/hbin:$PATH"   # not copied either
+  [ ! -e "$FX/nohome/.sentinel-dvpn" ] && { PASS=$((PASS + 1)); v=PASS; } || { FAILN=$((FAILN + 1)); v="FAIL: something was made in the empty home"; }
+  printf '%-22s no new key was made | %s\n' instance-no-key-made "$v" | tee -a "$LOG"
+fi
 kf  keyfile-mode-644     key-unsafe    KEYFILE="$FX/k-644.json"
 kf  keyfile-not-a-key    usage         KEYFILE="$FX/k-bad.json"
 kf  keyfile-install-none keyfile-missing KEYFILE="$FX/k-none.json"
@@ -789,6 +824,32 @@ DVPND=$(command -v sentinel-dvpnd); DVPND_SUM=$(fx_sha256 "$DVPND" | cut -d' ' -
 ok_case keyfile-same     0 'already holds' /usr/bin/sudo env ${SAME_DIR:+"BUNDLE_DIR=$SAME_DIR"} ${SAME_SKIP:+"SKIP_PROTOCOLS=$SAME_SKIP"} KEYFILE="$FX/k-same.json" sh direct/install.sh
 if [ "$(fx_sha256 "$DVPND" | cut -d' ' -f1)" = "$DVPND_SUM" ]; then PASS=$((PASS + 1)); v=PASS; else FAILN=$((FAILN + 1)); v="FAIL: $DVPND was $DVPND_SUM and is now another file: reinstall your bundle"; fi
 printf '%-22s the installed daemon is still the same file | %s\n' daemon-unchanged "$v" | tee -a "$LOG"
+# KILL_SWITCH: on / off writes that, unset keeps what the instance has. Whole installs with the same files, and with
+# FOREGROUND=1, so the service never restarts with the kill switch on (that would cut SSH). The old value comes back last.
+FX_CFG=$(fx_plat 'printf %s "$CFG"')
+ks_now() { /usr/bin/sudo sed -nE "s/^kill_switch *= *['\"]([a-z]+)['\"].*/\1/p" "$FX_CFG"; }
+ks_case() { # ks_case <case> <value after> [KILL_SWITCH=value]
+  name=$1; want=$2; shift 2
+  out=$(/usr/bin/sudo env ${SAME_DIR:+"BUNDLE_DIR=$SAME_DIR"} ${SAME_SKIP:+"SKIP_PROTOCOLS=$SAME_SKIP"} FOREGROUND=1 "$@" sh direct/install.sh 2>"$FX/$name.err" </dev/null); rc=$?
+  now=$(ks_now)
+  if [ "$rc" = 0 ] && [ "$now" = "$want" ] && printf '%s\n' "$out" | tail -1 | jq -e --arg w "kill switch: $want." '.note | contains($w)' >/dev/null 2>&1; then
+    PASS=$((PASS + 1)); v=PASS
+  else FAILN=$((FAILN + 1)); v="FAIL: exit=$rc, the config says $now, $(printf '%s\n' "$out" | tail -1 | cut -c1-200)"; fi
+  printf '%-22s kill_switch = %s (want %s) | %s\n' "$name" "$now" "$want" "$v" | tee -a "$LOG"
+}
+KS_OLD=$(ks_now)
+if [ -n "$SAME_DIR" ] && [ -n "$KS_OLD" ]; then
+  ks_case kill-switch-on      on  KILL_SWITCH=on
+  ks_case kill-switch-kept-on on
+  ks_case kill-switch-off     off KILL_SWITCH=off
+  ks_case kill-switch-kept-off off
+  /usr/bin/sudo sed -i.fxbak "s/^kill_switch = .*/kill_switch = 'persist'/" "$FX_CFG"
+  ks_case kill-switch-persist persist
+  /usr/bin/sudo sed -i.fxbak "s/^kill_switch = .*/kill_switch = '$KS_OLD'/" "$FX_CFG"; /usr/bin/sudo rm -f "$FX_CFG.fxbak"
+  [ "$(ks_now)" = "$KS_OLD" ] || echo "WARNING: kill_switch was $KS_OLD and is now $(ks_now): run sudo KILL_SWITCH=$KS_OLD sh direct/install.sh" >&2
+else
+  echo "kill-switch reruns: skipped (no BUNDLE_DIR, or no kill_switch line)" | tee -a "$LOG"
+fi
 fx_shred "$FX"/k-*.json
 i=0; while [ $i -lt 30 ] && [ ! -S "$SOCK" ]; do sleep 1; i=$((i + 1)); done
 
