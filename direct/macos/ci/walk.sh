@@ -200,6 +200,14 @@ if [ "$RC" = 0 ] && [ "$MODE" = checks ]; then
     set_rpc https://api.devnet.solana.com wss://api.devnet.solana.com || echo "probe: could not set the public RPC" | tee -a "$EV/rpc.txt" >&2
     step daemon-start-public-rpc 0 probe_start daemon-start-public-rpc
     wait "$VIEW"
+    # faults' key-mode-644 on an empty owner: MIN_DVPN=1 must say not-funded, MIN_DVPN=0 must pass; both must warn
+    chmod 644 "$HOME/.sentinel-dvpn/keys/owner.json"
+    for m in 1 0; do
+      step "key-mode-644-min$m" 0 env MIN_DVPN=$m MIN_OWNER_SOL=0 MIN_DEVICE_SOL=0 sh direct/fund-request.sh
+      grep -q 'readable by other users' "$EV/$(printf '%02d' "$N")-key-mode-644-min$m.err" || { echo "key-mode-644-min$m: no warning" | tee "$EV/.probe-missing" >&2; }
+      if [ $m = 1 ]; then [ "$RC" != 4 ] || SUPERSEDED="$SUPERSEDED$N "; fi
+    done
+    chmod 600 "$HOME/.sentinel-dvpn/keys/owner.json"
     step same-daemon 0 same_daemon "checks"
     # negative control: one changed byte in a wanted hash must be refused
     cp "$WANT_SUMS" "$WANT_SUMS.ok"; sed '1s/^.\{8\}/00000000/' "$WANT_SUMS.ok" > "$WANT_SUMS"
