@@ -648,7 +648,12 @@ dclient() {
 }
 
 # ─── daemon lifecycle: the daemon refuses to start until the grant exists ("preflight failed: grant") ───
-daemon_running() { [ -S "$SOCK" ] && plat_svc_active; }
+# The instance folder is 0750 root:sentinel-dvpn: until your login session has the group (a new install, or macOS's
+# cached membership) you cannot see the socket, and a running daemon, with its session, would look absent. Root looks then.
+daemon_running() {
+  if [ -S "$SOCK" ]; then plat_svc_active; return; fi
+  [ ! -x "$IHOME" ] && plat_svc_active && sudo test -S "$SOCK"
+}
 
 # daemon_up: start the service (after the grant) and wait up to DAEMON_WAIT (30) s for its socket.
 # A failed `service start` still waits: its first try can hit a public-RPC 429, and systemd's Restart=
