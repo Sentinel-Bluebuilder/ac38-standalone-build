@@ -10,8 +10,8 @@ on:
   workflow_dispatch:
     inputs:
       bundle_url:
-        description: 'release dir with SHA256SUMS + standalone-windows-amd64.zip (leave empty to use an artifact)'
-        default: ''
+        description: 'release dir with SHA256SUMS + standalone-windows-amd64.zip (pass it empty, with bundle_run_id, to use an artifact)'
+        default: 'https://github.com/Sentinel-Bluebuilder/ac38-standalone-build/releases/download/bundles-dev'
       bundle_run_id:
         description: 'run id that uploaded the unpacked bundle artifact (when bundle_url is empty)'
         default: ''
