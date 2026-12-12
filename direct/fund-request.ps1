@@ -16,10 +16,11 @@ Invoke-Direct {
   Assert-Tool sentinel-dvpn; Assert-Tool curl
   Assert-Admin
 
-  # ask = 2 x p75 x UNITS; minimum = one deposit at the price connect.ps1 would pick
-  $nodes = Read-Json (Invoke-Try none sentinel-dvpn @('node', 'search', '--service', $PROTOCOL, '--live')) 'node search'
+  # ask = 2 x p75 x UNITS; minimum = one deposit at the price connect.ps1 would pick (the same Get-Pick)
+  $nodes = @(Read-Json (Invoke-Try none sentinel-dvpn @('node', 'search', '--service', $PROTOCOL, '--live')) 'node search' | Where-Object { $_ })
   $mk = Get-Market $nodes
-  $pick = Get-CheapestUnder $nodes $mk.P75
+  $pick = Get-Pick $nodes $mk.P75
+  if (-not $pick) { Write-Note 'fund-request: no node at or under p75 in the list; the minimum uses p75' }
   $pickPrice = if ($pick) { $pick.price } else { $mk.P75 }
   $units = [long]$UNITS
   $wantDvpn = if ($env:WANT_DVPN) { [long]$env:WANT_DVPN } else { 2 * $mk.P75 * $units }

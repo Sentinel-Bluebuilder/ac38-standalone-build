@@ -84,12 +84,8 @@ Invoke-Direct {
     }
     # a node's protocols mask can list several; client start has no protocol flag, so on such a node the NODE picks the
     # protocol. Single-protocol nodes come first; a multi-protocol node only when none of those is at or under the cap
-    $single = @($nodes | Where-Object { Test-SingleProtocol $_ })
-    $pick = Get-CheapestUnder $single $priceCap
-    if (-not $pick) {
-      $pick = Get-CheapestUnder $nodes $priceCap
-      if ($pick) { Write-Note "warning: no single-protocol $PROTOCOL node at or under the cap; $($pick.address) lists several protocols and picks one itself (checked after start: protocol-mismatch)" }
-    }
+    $pick = Get-Pick $nodes $priceCap
+    if ($pick -and -not $pick.single) { Write-Note "warning: no single-protocol $PROTOCOL node at or under the cap; $($pick.address) lists several protocols and picks one itself (checked after start: protocol-mismatch)" }
     if (-not $pick) {
       $low = (@($nodes | ForEach-Object { Get-Price $_ } | Where-Object { $null -ne $_ } | Measure-Object -Minimum)).Minimum
       Fail $E_OPERATOR price-cap "cheapest $PROTOCOL node above the cap: $(Format-Tdvpn $low) tDVPN/GB (cap $(Format-Tdvpn $priceCap)); set MAX_PRICE=$(Format-Tdvpn $low)" `

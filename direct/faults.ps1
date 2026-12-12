@@ -407,6 +407,18 @@ Pv key-open-warnings { param($j) @($j.warnings).Count -eq 1 -and $j.warnings[0] 
 [void](Fx unfunded-dvpn not-funded @{ MIN_DVPN = '999000000000' } fund-request)
 [void](Fx fundreq-search-429 rpc-busy @{ FX_MATCH = 'node search'; FX_ERR = $E429 } fund-request)
 [void](Fx fundreq-balance-down rpc-unavailable @{ FX_MATCH = 'wallet balance'; FX_ERR = 'error: dial tcp: connection refused' } fund-request)
+# the minimum is one deposit at the node connect takes, never at a cheaper multi-protocol node connect skips
+function Get-FxMinimum([string]$err) { if ($err -match 'minimum ([0-9.]+) tDVPN \(one deposit') { return [long]([decimal]::Parse($Matches[1], [Globalization.CultureInfo]::InvariantCulture) * 1000000) } return -1L }
+$plain = @{ NODE = ''; MAX_PRICE = ''; ESCROW = ''; ALLOWANCE = ''; UNITS = ''; MIN_DVPN = ''; WANT_DVPN = '' }   # unset: the defaults
+$fxNodes = '[' + ((@(63, 2000), @(1, 50000000), @(1, 50000000), @(1, 60000000) | ForEach-Object { '{"address":"FaultsShimNode","value":{"protocols":' + $_[0] + ',"channel_price_per_gb":' + $_[1] + '}}' }) -join ',') + ']'
+$r = Invoke-Fx ($plain + @{ FX_MATCH = 'node search'; FX_OUT = $fxNodes }) fund-request
+$m = Get-FxMinimum $r.err
+Add-Result fundreq-min-single $(if ($m -eq 50000000) { '' } else { ' want 50000000;' }) "minimum=$m with a 2000 base units multi-protocol node in the list"
+$r = Invoke-Fx $plain fund-request; $m = Get-FxMinimum $r.err
+$r = Invoke-Fx $plain connect; $dep = -2L
+try { $dep = [long](@(($r.last | ConvertFrom-Json).payees | Where-Object { $_.role -eq 'deposit' }) | Select-Object -First 1).baseUnits } catch { $dep = -2L; Log "connect preview: $($_.Exception.Message)" }
+if ($r.err -match 'spend from open channel') { Log 'fundreq-min-is-pick    SKIP: connect reuses an open channel, so its preview has no deposit'; $script:SKIPN++ }
+else { Add-Result fundreq-min-is-pick $(if ($m -gt 0 -and $m -eq $dep) { '' } else { ' they differ;' }) "fund-request minimum=$m, connect preview deposit=$dep (live nodes)" }
 [void](Fx unfunded-sol not-funded $none fund-device @('--sol', '1', '--yes'))
 [void](Fx device-sol device-sol @{ FX_START_ERR = 'error: Transaction simulation failed: InvalidAccountForFee' } connect @('--yes'))
 

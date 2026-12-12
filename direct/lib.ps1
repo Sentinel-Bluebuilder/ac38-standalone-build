@@ -419,7 +419,6 @@ function Get-Market($nodes) {
   if ($k.Count -lt 3) { $p75 = $FALLBACK_PRICE }
   return @{ P50 = $p50; P75 = $p75; N = $k.Count }
 }
-# the cheapest node priced at or below the cap: @{ address; price } or $null
 # Test-SingleProtocol <node>: its on-chain protocols mask has exactly one bit set. Client start has no protocol flag, so a
 # node listing several picks one itself. Only "one bit" is tested: live masks do not follow the upstream bit order
 function Test-SingleProtocol($n) {
@@ -427,10 +426,20 @@ function Test-SingleProtocol($n) {
   try { $m = [long]$n.value.protocols } catch { return $false }
   return ($m -gt 0 -and ($m -band ($m - 1)) -eq 0)
 }
+# the cheapest node priced at or below the cap: @{ address; price } or $null
 function Get-CheapestUnder($nodes, [long]$cap) {
   $n = @(@($nodes) | Where-Object { $null -ne (Get-Price $_) -and (Get-Price $_) -le $cap } | Sort-Object { Get-Price $_ } | Select-Object -First 1)
   if (-not $n.Count) { return $null }
   return @{ address = [string]$n[0].address; price = (Get-Price $n[0]) }
+}
+# Get-Pick <nodes> <cap>: the node connect.ps1 takes: @{ address; price; single } or $null. Single-protocol nodes come
+# first; a multi-protocol node only when none of those is at or under the cap. fund-request.ps1's minimum uses it too
+function Get-Pick($nodes, [long]$cap) {
+  $p = Get-CheapestUnder @(@($nodes) | Where-Object { Test-SingleProtocol $_ }) $cap
+  if ($p) { $p.single = $true; return $p }
+  $p = Get-CheapestUnder $nodes $cap
+  if ($p) { $p.single = $false }
+  return $p
 }
 function Format-Tdvpn([long]$b) { return ([decimal]$b / 1000000).ToString('0.######', $Inv) }
 function ConvertTo-BaseUnits([string]$t) { return [long][Math]::Round([decimal]::Parse($t, $Inv) * 1000000) }
