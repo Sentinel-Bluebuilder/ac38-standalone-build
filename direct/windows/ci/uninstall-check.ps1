@@ -12,6 +12,15 @@ function Check([string]$name, [bool]$ok, [string]$saw = '') {
   if ($ok) { $script:PASS++ } else { $script:FAIL++ }
   Write-Output ("{0,-24} {1} {2}" -f $name, $(if ($ok) { 'PASS' } else { 'FAIL' }), $saw)
 }
+# Invoke-Child <script> <name>: stdout lines back; stderr in $tmp\<name>.err and the evidence. Start-Process keeps stderr
+# as it came (5.1's own 2> breaks long lines)
+function Invoke-Child([string]$file, [string]$name) {
+  $p = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$file`"") `
+    -RedirectStandardOutput "$tmp\$name.out" -RedirectStandardError "$tmp\$name.err" -NoNewWindow -Wait -PassThru
+  $script:CHILD_RC = $p.ExitCode
+  if ($env:EV) { foreach ($x in 'out', 'err') { Copy-Item -LiteralPath "$tmp\$name.$x" -Destination (Join-Path $env:EV "uninstall-$name.$x") } }
+  return @([System.IO.File]::ReadAllLines("$tmp\$name.out") | Where-Object { $_.Trim() })
+}
 $ENVKEY = 'SYSTEM\CurrentControlSet\Control\Session Manager\Environment'
 function Get-RawPath {
   $k = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($ENVKEY)
@@ -30,7 +39,19 @@ Check before-kit (Test-Path -LiteralPath "$kitBin\sentinel-dvpnd.exe")
 Check before-instance (Test-Path -LiteralPath "$env:ProgramData\sentinel-dvpn\c1\config.toml")
 Check before-adapter ((& $tapctl list | Out-String) -match 'OpenVPN Wintun')
 Check before-path (@($pathBefore.text -split ';') -contains $kitBin)
+Check before-group-listed ((net.exe localgroup | Out-String) -match '(?m)^\*sentinel-dvpn\s*$')
 Check before-group ((net.exe localgroup sentinel-dvpn | Out-String) -match [regex]::Escape($env:USERNAME))
+
+# a second real instance, as the desktop app has one: what both use must survive the first uninstall
+$tmp = Join-Path $env:TEMP 'uninstall-check'
+[void](New-Item -ItemType Directory -Force -Path $tmp)
+Copy-Item -LiteralPath "$kitBin\sentinel-dvpnd.exe" -Destination "$tmp\sentinel-dvpnd.exe"   # the kit folder is gone when c0 goes
+$owner = [string]((& "$kitBin\sentinel-dvpn.exe" key show owner | Out-String) | ConvertFrom-Json).public_key
+$ErrorActionPreference = 'Continue'
+& "$tmp\sentinel-dvpnd.exe" init --instance c0 --owner $owner --plain-key 2>&1 | ForEach-Object { "  $_" }
+& "$tmp\sentinel-dvpnd.exe" service install --instance c0 2>&1 | ForEach-Object { "  $_" }
+$ErrorActionPreference = 'Stop'
+Check before-other ([bool](Get-Service -Name 'sentinel-dvpnd$c0' -ErrorAction SilentlyContinue))
 
 # --- the commands, as documented ---
 $ErrorActionPreference = 'Continue'   # stderr of a program is not an error in 5.1; each exit code is checked instead
@@ -43,30 +64,29 @@ if (Test-Path -LiteralPath "$env:LOCALAPPDATA\sentinel-direct") { Remove-Item -L
 $k = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SYSTEM\CurrentControlSet\Control\Session Manager\Environment', $true)
 $k.SetValue('Path', ((("" + $k.GetValue('Path', '', 'DoNotExpandEnvironmentNames')) -split ';' | Where-Object { $_ -and $_ -ne "$env:ProgramFiles\Agentic Privacy\bin" }) -join ';'), 'ExpandString')
 $k.Close()
-# the desktop app has an adapter of the same name and may use the same group: both go only when no instance is left
-function Remove-Shared {
+# the desktop app uses an adapter of the same name: it goes only when no other instance's service is left
+# (the sentinel-dvpn group needs no command: "service uninstall" deletes it by the same rule)
+function Remove-Adapter {
   $ErrorActionPreference = 'Continue'
-  if (-not (Get-ChildItem -LiteralPath "$env:ProgramData\sentinel-dvpn" -Directory -Force -ErrorAction SilentlyContinue)) {
-    & "$env:ProgramFiles\OpenVPN\bin\tapctl.exe" delete "OpenVPN Wintun" 2>&1 | ForEach-Object { "  $_" }
-    net localgroup sentinel-dvpn "$env:USERDOMAIN\$env:USERNAME" /delete 2>&1 | ForEach-Object { "  $_" }
-  }
+  if (-not (Get-Service -Name 'sentinel-dvpnd$*')) { & "$env:ProgramFiles\OpenVPN\bin\tapctl.exe" delete "OpenVPN Wintun" 2>&1 | ForEach-Object { "  $_" } }
 }
-Write-Output "  left in ProgramData\sentinel-dvpn: $(@(Get-ChildItem -LiteralPath "$env:ProgramData\sentinel-dvpn" -Force -ErrorAction SilentlyContinue | ForEach-Object { $_.Name }) -join ' ')"
-# first with another instance present (a folder stands in for the app's c0): nothing shared may go
-$other = "$env:ProgramData\sentinel-dvpn\c0"
-[void](New-Item -ItemType Directory -Force -Path $other)
-Remove-Shared
+Remove-Adapter
 Check other-adapter-kept ((& $tapctl list | Out-String) -match 'OpenVPN Wintun')
 Check other-group-kept ((net.exe localgroup sentinel-dvpn | Out-String) -match [regex]::Escape($env:USERNAME))
-Remove-Item -LiteralPath $other -Recurse -Force
-Remove-Shared
+Check other-service-kept ([bool](Get-Service -Name 'sentinel-dvpnd$c0' -ErrorAction SilentlyContinue))
+Check other-home-kept (Test-Path -LiteralPath "$env:ProgramData\sentinel-dvpn\c0\config.toml")
+$ErrorActionPreference = 'Continue'
+& "$tmp\sentinel-dvpnd.exe" service uninstall --instance c0 2>&1 | ForEach-Object { "  $_" }
+$ErrorActionPreference = 'Stop'
+Remove-Item -LiteralPath "$env:ProgramData\sentinel-dvpn\c0" -Recurse -Force
+Remove-Adapter
 
 # --- what is left ---
 Check gone-service (-not (Get-Service -Name 'sentinel-dvpnd$c1' -ErrorAction SilentlyContinue))
 Check gone-kit (-not (Test-Path -LiteralPath "$env:ProgramFiles\Agentic Privacy"))
 Check gone-instance (-not (Test-Path -LiteralPath "$env:ProgramData\sentinel-dvpn\c1"))
 Check gone-adapter (-not ((& $tapctl list | Out-String) -match 'OpenVPN Wintun'))
-Check gone-group (-not ((net.exe localgroup sentinel-dvpn | Out-String) -match [regex]::Escape($env:USERNAME)))
+Check gone-group (-not ((net.exe localgroup | Out-String) -match '(?m)^\*sentinel-dvpn\s*$'))
 $pathAfter = Get-RawPath
 $want = @($pathBefore.text -split ';' | Where-Object { $_ -and $_ -ne $kitBin }) -join ';'
 Check path-only-kit-gone ($pathAfter.text -ceq $want -and $pathAfter.kind -eq 'ExpandString') "entries $(@($pathBefore.text -split ';').Count) -> $(@($pathAfter.text -split ';').Count), $($pathAfter.kind)"
@@ -74,8 +94,6 @@ Check owner-key-kept ((Get-FileHash -Algorithm SHA256 -LiteralPath $ownerKey).Ha
 
 # --- get.ps1 for GET_RELEASE, then a plain install.ps1 of this repo ---
 $url = $env:GET_RELEASE.TrimEnd('/')
-$tmp = Join-Path $env:TEMP 'uninstall-check'
-[void](New-Item -ItemType Directory -Force -Path $tmp)
 & curl.exe -fsSL --retry 3 -o "$tmp\SHA256SUMS" "$url/SHA256SUMS"
 if ($LASTEXITCODE -ne 0) { throw "download of SHA256SUMS failed (curl $LASTEXITCODE)" }
 $sumsSha = (Get-FileHash -Algorithm SHA256 -LiteralPath "$tmp\SHA256SUMS").Hash.ToLowerInvariant()
@@ -87,7 +105,7 @@ $ps = Join-Path $PSHOME 'powershell.exe'
 foreach ($n in 'BUNDLE_URL', 'BUNDLE_DIR', 'BUNDLE_SUMS_SHA256', 'RELEASE_FILE') { if (Test-Path "Env:\$n") { Remove-Item "Env:\$n" } }
 $env:DIR = "$tmp\kit"
 $ErrorActionPreference = 'Continue'
-$out = @(& $ps -NoProfile -ExecutionPolicy Bypass -File "$tmp\get.ps1" 2> "$tmp\get.err"); $rc = $LASTEXITCODE
+$out = @(Invoke-Child "$tmp\get.ps1" get); $rc = $script:CHILD_RC
 $ErrorActionPreference = 'Stop'
 Check get ($rc -eq 0 -and "$($out[-1])".StartsWith('{"ok":true')) "exit $rc $($out[-1])"
 $wrote = "$tmp\kit\direct\RELEASE"
@@ -100,7 +118,7 @@ if ($isThere) {
   Remove-Item -LiteralPath "$kitBin\sentinel-dvpnd.exe" -Force
   try {
     $ErrorActionPreference = 'Continue'
-    $out = @(& $ps -NoProfile -ExecutionPolicy Bypass -File direct\install.ps1 2> "$tmp\install.err"); $rc = $LASTEXITCODE
+    $out = @(Invoke-Child direct\install.ps1 install); $rc = $script:CHILD_RC
   } finally { $ErrorActionPreference = 'Stop'; Remove-Item -LiteralPath $full -Force }
 }
 Check reinstall ($rc -eq 0 -and "$($out[-1])".StartsWith('{"ok":true')) "exit $rc $($out[-1])"
