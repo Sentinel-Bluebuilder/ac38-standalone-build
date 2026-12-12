@@ -337,11 +337,13 @@ function Invoke-Classify([string]$t, [string]$m = 'none') {
   if ($m -eq 'none') { Fail $E_OTHER unknown $t "Select-String -Path docs\DIRECT-REFERENCE.md -Pattern 'If something fails' -Context 0,14" none }
   Fail $E_OTHER unknown $t $check $m
 }
-# the exact owner commands that raise the grant cap to ALLOWANCE (default 5 tDVPN more)
+# the exact owner commands that raise the grant cap by ALLOWANCE (default 5 tDVPN), and at least to the deposit connect
+# wants: a smaller raise would be refused again
+$script:CAP_NEED = 0L
 function Get-RaiseCapCmd {
   $left = 0L; if ($script:LEFT) { $left = [long]$script:LEFT }
   $add = 5000000L; if ($env:ALLOWANCE) { $add = [long]$env:ALLOWANCE }
-  $new = $left + $add
+  $new = [Math]::Max($left + $add, [long]$script:CAP_NEED)
   if ($script:GRANT) {
     return (Then (Then "sentinel-dvpn grant update-grant --grant $($script:GRANT) --allowance $new" "sentinel-dvpn wallet approve-delegate --amount-base-units $new") $CMD)
   }

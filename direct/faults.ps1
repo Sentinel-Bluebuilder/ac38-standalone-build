@@ -443,7 +443,10 @@ function Test-MinIsPick([string]$name, [hashtable]$envs, [bool]$last = $true) { 
   $r = Invoke-Fx $e connect; $dep = -2L
   if ($r.err -match 'spend from open channel') { Log ('{0,-22} SKIP: connect reuses an open channel, so its preview has no deposit' -f $name); $script:SKIPN++; return $true }
   $pd = @(); try { $pd = @(($r.last | ConvertFrom-Json).payees | Where-Object { $_.role -eq 'deposit' }) } catch { Log "    ${name}: connect's last line is not JSON: $($_.Exception.Message)" }
-  if ($pd.Count) { $dep = [long]$pd[0].baseUnits } elseif (-not $last) { return $false }
+  if ($pd.Count) { $dep = [long]$pd[0].baseUnits }
+  # a funded run: the real grant has less left than this deposit, so connect names the deposit in its refusal instead
+  elseif ($r.last -match '"code":"spending-limit"' -and $r.last -match 'grant allowance \d+ .{1,8} escrow (\d+)') { $dep = [long]$Matches[1] }
+  elseif (-not $last) { return $false }
   Add-Result $name $(if ($m -gt 0 -and $m -eq $dep) { '' } else { " they differ (connect code $(Read-Field $r.last code));" }) "minimum=$m, connect preview deposit=$dep"
   return $true
 }
@@ -556,6 +559,11 @@ function Dg([string]$name, [scriptblock]$test, [string]$delegate, [string]$amoun
   Pv $name $test @{ NODE = $NODE_OK; MAX_PRICE = '500'; FX_MATCH = 'grant s'; FX_OUT = '[{"address":"FaultsGrantA","value":{"allowance":900000000000}}]'; FX_MATCH2 = 'channel search'; FX_OUT2 = '[]'
     FX_CURL_TACCTS = "{`"result`":{`"value`":[{`"account`":{`"data`":{`"parsed`":{`"info`":{`"delegate`":$delegate,`"delegatedAmount`":{`"amount`":`"$amount`"}}}}}}]}}" } connect
 }
+# a grant with 1 tDVPN left, a deposit of 50: the next raises the cap to the deposit, not to 6
+$r = Invoke-Fx @{ NODE = $NODE_OK; MAX_PRICE = '500'; ESCROW = '50000000'; ALLOWANCE = ''; UNITS = ''; FX_MATCH = 'grant s'; FX_OUT = '[{"address":"FaultsGrantA","value":{"allowance":1000000}}]'; FX_MATCH2 = 'channel search'; FX_OUT2 = '[]' } connect
+Test-Case raise-cap-short spending-limit $r.rc $r.last
+$rn = [string](Read-Field $r.last next)
+Add-Result raise-cap-covers $(if ($rn.Contains('--allowance 50000000;') -and $rn.Contains('--amount-base-units 50000000;')) { '' } else { " next=$rn;" }) 'the raised cap covers the deposit'
 $dgYes = { param($j) $j.what.StartsWith('approve delegate 900000000000 base units') -and $j.feeLamports -eq 10000 }
 $pdel = [regex]::Match([System.IO.File]::ReadAllText((Join-Path $repo 'direct\lib.ps1')), "PROGRAM_DELEGATE \} else \{ '([1-9A-HJ-NP-Za-km-z]{32,44})' \}").Groups[1].Value
 Dg delegate-missing $dgYes 'null' '0'

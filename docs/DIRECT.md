@@ -230,6 +230,24 @@ sudo rmdir "/Library/Application Support/sentinel-dvpn" && sudo dseditgroup -o d
 
 `Directory not empty` on the last line is normal when the app is installed: the folder and the group are then still in use.
 
+**Windows**, in an administrator PowerShell:
+
+```powershell
+& "$env:ProgramFiles\Agentic Privacy\bin\sentinel-dvpnd.exe" service uninstall --instance c1
+Remove-Item -LiteralPath "$env:ProgramData\sentinel-dvpn\c1" -Recurse -Force        # settings, log, device key
+Remove-Item -LiteralPath "$env:ProgramFiles\Agentic Privacy" -Recurse -Force
+if (Test-Path -LiteralPath "$env:LOCALAPPDATA\sentinel-direct") { Remove-Item -LiteralPath "$env:LOCALAPPDATA\sentinel-direct" -Recurse -Force }
+# the kit's entry in the machine PATH, every other entry unchanged
+$k = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SYSTEM\CurrentControlSet\Control\Session Manager\Environment', $true)
+$k.SetValue('Path', ((("" + $k.GetValue('Path', '', 'DoNotExpandEnvironmentNames')) -split ';' | Where-Object { $_ -and $_ -ne "$env:ProgramFiles\Agentic Privacy\bin" }) -join ';'), 'ExpandString')
+$k.Close()
+# the desktop app uses an adapter of the same name: delete it only when no other instance is installed
+if (-not (Get-Service -Name 'sentinel-dvpnd$*')) { & "$env:ProgramFiles\OpenVPN\bin\tapctl.exe" delete "OpenVPN Wintun" }
+```
+
+WireGuard, AmneziaWG and OpenVPN stay installed as normal Windows programs; remove them in Settings > Apps if nothing else
+uses them.
+
 ## Reference
 
 [DIRECT-REFERENCE.md](DIRECT-REFERENCE.md): the output contract, every raw command step by step, the

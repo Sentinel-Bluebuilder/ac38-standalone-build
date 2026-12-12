@@ -113,6 +113,7 @@ Invoke-Direct {
   $chs = @(Read-Json (Invoke-Try none sentinel-dvpn @('channel', 'search', '--owner', $owner, '--node', $node)) 'channel search' | Where-Object { $_ })
   $channel = Select-OpenChannel $chs $device
   $other = if ($channel) { '' } else { [string](@($chs | Where-Object { $_.value.status -eq 0 }) | Select-Object -First 1).address }
+  $script:CAP_NEED = [long]$escrow
   if (-not $channel -and [long]$LEFT -lt $escrow) { Fail $E_OPERATOR spending-limit "grant allowance $LEFT < escrow $escrow" (Get-RaiseCapCmd) none }
 
   # the grant can exist without its approval (a run that stopped between the two): sign only the missing one
