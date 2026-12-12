@@ -19,14 +19,15 @@
 #   4. sentinel-dvpnd init --instance c1 (client role): the DEVICE key, a second key that signs and pays fees for
 #      the daemon. Your owner key never enters the daemon
 #   5. kill_switch = 'off' in the instance config (the default 'on' cuts RDP/SSH on a remote box, and with
-#      WireGuard on Windows it can leave the box offline: a known upstream gap). KILL_SWITCH=on keeps it on
+#      WireGuard on Windows it can leave the box offline: a known upstream gap). KILL_SWITCH=on or =off writes that
+#      value; without it, a rerun leaves the value of an existing instance as it is
 #   6. the service sentinel-dvpnd$c1 (sentinel-dvpnd service install), delayed automatic start (a known upstream gap: plain automatic start times out at boot),
 #      restart on failure, and its own PATH with bin\v2ray, bin\xray, bin\hysteria2 (a known upstream gap).
 #      Not started here: the daemon refuses to start until the grant exists; connect.ps1 starts it
 #   7. adds you to the sentinel-dvpn group, so a non-admin shell can read the daemon (status.ps1) after a new sign-in
 # With neither BUNDLE_DIR nor BUNDLE_URL set, but direct\RELEASE there (get.ps1 wrote it: line 1 the release URL, line 2
 # the SHA-256 of its SHA256SUMS), that release and that hash are used. RELEASE_FILE=<path> names another such file.
-# Env: BUNDLE_DIR, BUNDLE_URL, BUNDLE_SUMS_SHA256 (refuse a downloaded SHA256SUMS with another hash), SKIP_PROTOCOLS, KEYFILE, OWNER, KILL_SWITCH=on, INSTANCE (default c1), KIT_DIR (default
+# Env: BUNDLE_DIR, BUNDLE_URL, BUNDLE_SUMS_SHA256 (refuse a downloaded SHA256SUMS with another hash), SKIP_PROTOCOLS, KEYFILE, OWNER, KILL_SWITCH=on or off, INSTANCE (default c1), KIT_DIR (default
 #      %ProgramFiles%\Agentic Privacy).
 $ScriptFile = $PSCommandPath; $ScriptArgs = $args; $STEP = 'install'
 . (Join-Path $PSScriptRoot 'lib.ps1')
@@ -66,6 +67,7 @@ Invoke-Direct {
   foreach ($sp in $SKIP) { if ($PROTOCOLS -notcontains $sp) { Fail $E_USAGE usage "SKIP_PROTOCOLS names ${sp}: not one of $($PROTOCOLS -join ' ')" ((Unset SKIP_PROTOCOLS) + '; ' + $again) none } }
   $WANT = @($PROTOCOLS | Where-Object { $SKIP -notcontains $_ })
 
+  if ($env:KILL_SWITCH -and $env:KILL_SWITCH -cnotin 'on', 'off') { Fail $E_USAGE usage "KILL_SWITCH=$env:KILL_SWITCH is not on or off; nothing was changed" ((Unset KILL_SWITCH) + '; ' + $again) none }
   # direct\RELEASE: the release these scripts came with. A rerun without BUNDLE_URL / BUNDLE_DIR uses it, with its pin:
   # the default release below could put other binaries over the installed ones
   $relFile = if ($env:RELEASE_FILE) { $env:RELEASE_FILE } else { Join-Path $HERE 'RELEASE' }
@@ -85,6 +87,20 @@ Invoke-Direct {
   $script:WORK = $work
   $script:ExitExtra = { if ($script:WORK -and (Test-Path -LiteralPath $script:WORK)) { Remove-Item -LiteralPath $script:WORK -Recurse -Force } }
 
+  # an existing instance belongs to the owner in its config: its device key and deposits hang on that owner, so it is
+  # never made again for another one. Checked before anything is changed
+  $cfg = Join-Path $DAEMON_HOME 'config.toml'
+  $instOwner = ''
+  if (Test-Path -LiteralPath $cfg -PathType Leaf) {
+    $om = [regex]::Match([System.IO.File]::ReadAllText($cfg), '(?m)^\s*owner\s*=\s*[''"]([1-9A-HJ-NP-Za-km-z]{32,44})[''"]')
+    if (-not $om.Success) { Fail $E_OTHER install-failed "$cfg names no owner, so this run cannot tell whose instance $INSTANCE is; nothing was changed" "Get-Content -LiteralPath $(Q $cfg)" none }
+    $instOwner = $om.Groups[1].Value
+  }
+  function Assert-InstanceOwner([string]$addr, [string]$from, [string]$note = 'Nothing was paid and nothing was changed.') {
+    if (-not $instOwner -or $addr -ceq $instOwner) { return }
+    Fail $E_OTHER wrong-account "instance $INSTANCE belongs to owner $instOwner ($cfg), but $from is $addr. Use the key of $instOwner, or set INSTANCE to a new name" 'sentinel-dvpn key show owner' none $note
+  }
+
   # --- 0. KEYFILE: an owner key file you already have (checked before anything is installed) ---
   $ownerDest = $OWNER_KEY_DEFAULT
   $owner = if ($env:OWNER) { $env:OWNER } else { '' }
@@ -98,6 +114,7 @@ Invoke-Direct {
     $kaddr = ''
     try { $kaddr = Get-KeyFileAddress $kf } catch { Fail $E_USAGE usage "KEYFILE=$kf is not a 64-number Solana keypair array" "(Get-Item $(Q $kf)).Length" none }
     if ($owner -and $owner -ne $kaddr) { Fail $E_OTHER wrong-account "KEYFILE=$kf is $kaddr, but OWNER=$owner" $again none }
+    Assert-InstanceOwner $kaddr "KEYFILE=$kf"
     if (Test-Path -LiteralPath $ownerDest -PathType Leaf) {
       $have = 'unreadable'
       try { $have = Get-KeyFileAddress $ownerDest } catch { Write-Note "existing owner key unreadable: $($_.Exception.Message)" }
@@ -110,6 +127,15 @@ Invoke-Direct {
       Invoke-Step $E_OTHER install-failed $again none icacls.exe @($ownerDest, '/inheritance:r', '/grant:r', "*$([Security.Principal.WindowsIdentity]::GetCurrent().User.Value):F", '*S-1-5-18:F', '*S-1-5-32-544:F')
     }
     $owner = $kaddr
+  } elseif ($owner) { Assert-InstanceOwner $owner 'OWNER' }
+  elseif ($instOwner) {
+    if (Test-Path -LiteralPath $ownerDest -PathType Leaf) {
+      $have = ''
+      try { $have = Get-KeyFileAddress $ownerDest } catch { Write-Note "owner key not read here ($($_.Exception.Message)); its address is compared again below" }
+      if ($have) { Assert-InstanceOwner $have $ownerDest }
+    } else {
+      Fail $E_OPERATOR no-wallet "instance $INSTANCE belongs to owner $instOwner, and there is no owner key at $ownerDest; a new key would not fit this instance, so none was made. Import that owner's key file: next does it (put its path in KEYFILE)" ((SetEnv KEYFILE 'C:\path\to\your-key.json') + '; ' + $again) none 'Nothing was paid and nothing was changed.'
+    }
   }
 
   # --- 1. the bundle (contract "Bundles"): every file checked against its SHA-256 before anything is installed ---
@@ -290,21 +316,26 @@ Invoke-Direct {
   if (-not $owner) { Fail $E_OPERATOR no-wallet 'no owner key: KEYFILE=<your key file>, OWNER=<address>, or let install.ps1 make one (sentinel-dvpn key new owner failed above)' $again none }
 
   # --- 4. daemon instance ---
-  $cfg = Join-Path $DAEMON_HOME 'config.toml'
+  Assert-InstanceOwner $owner 'the owner key' 'Nothing was paid. The programs were installed again; the instance was not changed.'   # a key that only the CLI could read
+  $created = $false
   if (-not (Test-Path -LiteralPath $cfg -PathType Leaf)) {
     Invoke-Step $E_OTHER install-failed $again none sentinel-dvpnd @('init', '--instance', $INSTANCE, '--owner', $owner, '--plain-key')
+    $created = $true
   } else {
     Write-Note "instance $INSTANCE already exists ($cfg); keeping it"
   }
 
   # --- 5. kill switch: the value keeps its quotes (unquoted, the daemon fails: toml unexpected character) ---
-  $ks = if ($env:KILL_SWITCH -eq 'on') { 'on' } else { 'off' }
+  $ksWant = if ($env:KILL_SWITCH) { $env:KILL_SWITCH } elseif ($created) { 'off' } else { '' }   # '': keep what is there
   $text = [System.IO.File]::ReadAllText($cfg)
   if ($text -notmatch '(?m)^kill_switch\s*=') { Fail $E_OTHER install-failed "$cfg has no kill_switch line" "Get-Content $(Q $cfg)" none }
-  Write-Cmd "set kill_switch = '$ks' in $cfg"
-  $text = [regex]::Replace($text, '(?m)^kill_switch\s*=.*$', "kill_switch = '$ks'")
-  [System.IO.File]::WriteAllText($cfg, $text, (New-Object System.Text.UTF8Encoding($false)))
-  Write-Note (([regex]::Match($text, '(?m)^kill_switch.*$')).Value)
+  if ($ksWant) {
+    Write-Cmd "set kill_switch = '$ksWant' in $cfg"
+    $text = [regex]::Replace($text, '(?m)^kill_switch\s*=[^\r\n]*', "kill_switch = '$ksWant'")
+    [System.IO.File]::WriteAllText($cfg, $text, (New-Object System.Text.UTF8Encoding($false)))
+  }
+  $ks = [regex]::Match([System.IO.File]::ReadAllText($cfg), '(?m)^kill_switch\s*=\s*[''"]?([^''"\s#]*)').Groups[1].Value   # as it is in the file now
+  Write-Note "kill_switch = '$ks'$(if (-not $ksWant) { ' (kept; KILL_SWITCH=on or off changes it)' })"
 
   # --- 6. service: registered, delayed automatic start, restart policy, its own PATH; not started here ---
   if (-not (Get-Service -Name $SERVICE -ErrorAction SilentlyContinue)) {

@@ -686,6 +686,17 @@ Copy-Item -LiteralPath $OWNER_KEY -Destination "$FX\k-same.json"
 $ok64 = New-Object byte[] 32; [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($ok64)
 [byte[]]$okPub = Get-Ed25519Public $ok64   # a typed variable: @(Get-Ed25519Public ...) would be ONE element holding a byte[]
 [System.IO.File]::WriteAllText("$FX\k-other.json", '[' + ((@($ok64) + @($okPub)) -join ',') + ']')
+# a rerun never turns a kill switch off by a typo, and never reuses an instance for another owner (BUNDLE_DIR = nothing
+# there: should a check be missing, the run still stops before it installs)
+[void](Fx kill-switch-bad usage @{ KILL_SWITCH = 'ON'; BUNDLE_DIR = "$FX\none" } install)
+$icfg = Join-Path $env:ProgramData 'sentinel-dvpn\c1\config.toml'
+if (Test-Path -LiteralPath $icfg) {
+  $ih = (Get-FileHash -Algorithm SHA256 -LiteralPath $icfg).Hash
+  $r = Fx instance-owner-differs wrong-account @{ OWNER = $NO_TA; KEYFILE = ''; BUNDLE_DIR = "$FX\none" } install
+  $io = [regex]::Match([System.IO.File]::ReadAllText($icfg), '(?m)^owner\s*=\s*.([1-9A-HJ-NP-Za-km-z]{32,44})').Groups[1].Value
+  $er = [string](Read-Field $r.last error)
+  Add-Result instance-owner-text $(if ($io -and $er.Contains($io) -and $er.Contains($NO_TA) -and (Get-FileHash -Algorithm SHA256 -LiteralPath $icfg).Hash -eq $ih) { '' } else { " $er;" }) 'both addresses named, config unchanged'
+} else { Log 'instance-owner-differs  SKIP: no instance c1 here'; $script:SKIPN++ }
 [void](Fx keyfile-open key-unsafe @{ KEYFILE = $open } install)
 [void](Fx keyfile-not-a-key usage @{ KEYFILE = "$FX\k-bad.json" } install)
 [void](Fx keyfile-install-none keyfile-missing @{ KEYFILE = "$FX\k-none.json" } install)

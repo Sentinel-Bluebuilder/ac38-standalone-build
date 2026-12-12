@@ -112,6 +112,10 @@ $script:N++
 $script:ROWS += "| $($script:N) | doctor-negative-control | $(if ($bad4b) { 1 } else { 0 }) | 0 | $(if ($bad4b) { 'FAIL' } else { 'PASS' }) | $(if ($bad4b) { $bad4b -replace '\|', '/' } else { ($hit[0] -replace '\|', '/') }) |"
 if ($bad4b) { $script:FAILS++ }
 
+# --- 4b. installer reruns: the kill switch and the instance's owner survive them ---
+if ($env:BUNDLE_URL) { Invoke-StaticStep rerun 0 @('-File', 'direct\windows\ci\rerun-check.ps1') }
+else { $script:ROWS += '| - | rerun | - | - | NOT RUN | needs BUNDLE_URL |' }
+
 # --- 5. faults.ps1 (no money moves; the live update-grant case skips itself: no grant on this key) ---
 $env:LOG = Join-Path $EV 'faults.log'
 Invoke-StaticStep faults 0 @('-File', 'direct\faults.ps1')

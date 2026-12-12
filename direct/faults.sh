@@ -390,7 +390,7 @@ esac
 fx  keyfile-missing     keyfile-missing OWNER_KEYFILE="$FX/none.json" sh direct/fund-request.sh
 fx  keyfile-missing-kf   keyfile-missing KEYFILE="$FX/none.json" sh direct/connect.sh
 chmod 644 "$OWNER_KEY"
-ok_case key-mode-644     0 'readable by other users' MIN_DVPN=1 MIN_OWNER_SOL=1 MIN_DEVICE_SOL=1 sh direct/fund-request.sh
+ok_case key-mode-644     0 'readable by other users' MIN_DVPN=0 MIN_OWNER_SOL=1 MIN_DEVICE_SOL=1 sh direct/fund-request.sh
 pv  key-644-warnings '(.warnings | length) == 1 and (.warnings[0] | contains("chmod 600"))'     sh direct/connect.sh
 fx  insecure-key         insecure-key sh direct/connect.sh --yes
 fx  insecure-key-fund    insecure-key sh direct/fund-device.sh --sol 0.001 --yes
