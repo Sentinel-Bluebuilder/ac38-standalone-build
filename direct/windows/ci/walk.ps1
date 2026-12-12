@@ -122,6 +122,24 @@ function Save-Routes([string]$file, [string]$title) {
 }
 function Get-Field($j, [string]$k) { if ($j -and $j.PSObject.Properties[$k]) { return $j.$k } else { return $null } }
 
+# --- the daemon under test must be the bundle's: a reinstall in between (a faults case did that on Linux) would make
+# every later proof a proof of another program ---
+. (Join-Path $PSScriptRoot 'daemon-hash.ps1')   # Get-BundleDaemonSha, Get-ServiceDaemon; the static job runs the same file
+$script:DAEMON_SHA = ''
+# Test-Daemon <label>: one line in daemon.txt; $true when the running daemon (or, before its first start, the service's
+# program) is the bundle's. $false counts as a failed step.
+function Test-Daemon([string]$label) {
+  $exe = ''; $got = ''; $how = 'unread'
+  try { $d = Get-ServiceDaemon; $exe = $d.exe; $how = $d.how; $got = $d.sha
+  } catch { Add-Ev 'walk-errors.txt' "daemon hash ${label}: $($_.Exception.Message)" }
+  $ok = [bool]($got -and $script:DAEMON_SHA -and $got -ceq $script:DAEMON_SHA)
+  $line = "{0} {1,-26} {2} {3} sha256={4} {5}" -f (Get-Date).ToUniversalTime().ToString('HH:mm:ssZ'), $label, $how, $(if ($exe) { $exe } else { '(no program found)' }), $(if ($got) { $got } else { 'unread' }), $(if ($ok) { 'PASS: the bundle''s' } else { "FAIL: the bundle's is $(if ($script:DAEMON_SHA) { $script:DAEMON_SHA } else { 'unread' })" })
+  Add-Ev 'daemon.txt' $line; Write-Host "    daemon $line"
+  if (-not $ok) { $script:FAILS++; $script:DAEMON_BAD += "daemon check failed: $label" }
+  return $ok
+}
+$script:DAEMON_BAD = @()
+
 # --- 0. before anything: the runner's link and the hosts to guard ---
 $guard = Get-RunnerGuardIps
 $env:GUARD_IPS = $guard -join ' '
@@ -174,6 +192,7 @@ if ($script:RC -eq 0 -and $env:RPC_URL) {
 } else { Add-Ev 'rpc.txt' 'rpc: public devnet RPC (no RPC_URL secret, or install failed)' }
 
 if ($script:RC -eq 0) {
+  try { $script:DAEMON_SHA = Get-BundleDaemonSha } catch { Add-Ev 'walk-errors.txt' "bundle daemon hash: $($_.Exception.Message)" }
   # --- 2. money ---
   Invoke-WalkStep fund-device $true fund-device @('--sol', '0.03', '--yes')
   # after fund-device: fund-request wants SOL on both keys.
@@ -191,6 +210,7 @@ if ($script:RC -eq 0) {
   foreach ($p in $PROTOCOLS) {
     $cell = @{ PROTOCOL = $p; ESCROW = $ESCROW }
     if ($p -eq 'openvpn' -and $env:OPENVPN_NODE) { $cell.NODE = $env:OPENVPN_NODE; if ($env:OPENVPN_MAX_PRICE) { $cell.MAX_PRICE = $env:OPENVPN_MAX_PRICE } }
+    if (-not (Test-Daemon "before $p")) { Add-Ev 'walk-errors.txt' "$p not run: the daemon is not the bundle's"; continue }   # no deposit on an unknown daemon
     # rpc-busy with money none (public devnet RPC 429s runner IPs): the same connect again after 30, 60, 120 s
     Invoke-WalkStep "connect-$p" $true connect @('--yes') $cell
     foreach ($w in 30, 60, 120) {
@@ -214,6 +234,7 @@ if ($script:RC -eq 0) {
       if (-not $linked) { Add-Ev 'walk-errors.txt' "$p session cut the runner's link to GitHub: disconnecting at once" }
       elseif ($first) { Invoke-WalkStep "status-$p" $false status }
     }
+    [void](Test-Daemon "after $p")   # the process that carried the session
     Invoke-WalkStep "disconnect-$p" $false disconnect
     Save-Routes 'routes-after.txt' "after $p"
     [void](Test-Egress "after $p")
@@ -241,11 +262,12 @@ if ($script:RC -eq 0) {
   }
 
   # --- 4b. the same session through the MCP server. After faults, because vpn_down starts the close of every deposit ---
-  if ($env:MCP -ne '0') {
+  if ($env:MCP -ne '0' -and -not (Test-Daemon 'before mcp')) { Add-Ev 'walk-errors.txt' "mcp not run: the daemon is not the bundle's" }
+  elseif ($env:MCP -ne '0') {
     $nodeCmd = Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     $nodeExe = if ($nodeCmd) { $nodeCmd.Source } else { 'node-not-found.exe' }   # no Node: the step fails and says so
     Invoke-WalkStep mcp $true mcp-walk @("`"$EV`"", $PROTOCOLS[0]) @{ ESCROW = $ESCROW } $nodeExe
-    [void](Test-Egress 'after mcp')
+    [void](Test-Egress 'after mcp'); [void](Test-Daemon 'after mcp')
   }
 
   # --- 5. close-all: the first run starts the closes and stops with close-wait; wait out the grace ---
@@ -312,6 +334,7 @@ if (Test-Path -LiteralPath $ipsFile) {
   }
 }
 if ($script:FAULT_DEPOSITS) { [void]$md.AppendLine(''); [void]$md.AppendLine($script:FAULT_DEPOSITS) }
+[void]$md.AppendLine(''); [void]$md.AppendLine($(if ($script:DAEMON_BAD.Count) { $script:DAEMON_BAD -join '; ' } else { "daemon: every check in daemon.txt found the bundle's sentinel-dvpnd.exe ($($script:DAEMON_SHA))" }))
 foreach ($l in $script:LEFTOVER_LINES) { [void]$md.AppendLine(''); [void]$md.AppendLine($l) }
 [System.IO.File]::WriteAllText((Join-Path $EV 'RESULT.md'), $md.ToString(), $utf8)
 Write-Host $md.ToString()

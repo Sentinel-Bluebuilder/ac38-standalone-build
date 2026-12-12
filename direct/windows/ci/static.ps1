@@ -115,6 +115,7 @@ if ($bad4b) { $script:FAILS++ }
 # --- 5. faults.ps1 (no money moves; the live update-grant case skips itself: no grant on this key) ---
 $env:LOG = Join-Path $EV 'faults.log'
 Invoke-StaticStep faults 0 @('-File', 'direct\faults.ps1')
+Invoke-StaticStep 'daemon-hash' 0 @('-File', 'direct\windows\ci\daemon-hash.ps1', '-Check')   # after faults: no case may have replaced the bundle's daemon
 
 # --- 6. the MCP server over stdio: previews and refusals only (no yes:true anywhere) ---
 $node = Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1

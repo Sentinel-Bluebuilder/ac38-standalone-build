@@ -24,6 +24,8 @@
 #      restart on failure, and its own PATH with bin\v2ray, bin\xray, bin\hysteria2 (a known upstream gap).
 #      Not started here: the daemon refuses to start until the grant exists; connect.ps1 starts it
 #   7. adds you to the sentinel-dvpn group, so a non-admin shell can read the daemon (status.ps1) after a new sign-in
+# With neither BUNDLE_DIR nor BUNDLE_URL set, but direct\RELEASE there (get.ps1 wrote it: line 1 the release URL, line 2
+# the SHA-256 of its SHA256SUMS), that release and that hash are used. RELEASE_FILE=<path> names another such file.
 # Env: BUNDLE_DIR, BUNDLE_URL, BUNDLE_SUMS_SHA256 (refuse a downloaded SHA256SUMS with another hash), SKIP_PROTOCOLS, KEYFILE, OWNER, KILL_SWITCH=on, INSTANCE (default c1), KIT_DIR (default
 #      %ProgramFiles%\Agentic Privacy).
 $ScriptFile = $PSCommandPath; $ScriptArgs = $args; $STEP = 'install'
@@ -63,6 +65,19 @@ Invoke-Direct {
   $SKIP = @("$env:SKIP_PROTOCOLS" -split '\s+' | Where-Object { $_ })
   foreach ($sp in $SKIP) { if ($PROTOCOLS -notcontains $sp) { Fail $E_USAGE usage "SKIP_PROTOCOLS names ${sp}: not one of $($PROTOCOLS -join ' ')" ((Unset SKIP_PROTOCOLS) + '; ' + $again) none } }
   $WANT = @($PROTOCOLS | Where-Object { $SKIP -notcontains $_ })
+
+  # direct\RELEASE: the release these scripts came with. A rerun without BUNDLE_URL / BUNDLE_DIR uses it, with its pin:
+  # the default release below could put other binaries over the installed ones
+  $relFile = if ($env:RELEASE_FILE) { $env:RELEASE_FILE } else { Join-Path $HERE 'RELEASE' }
+  if (-not $env:BUNDLE_URL -and -not $env:BUNDLE_DIR -and (Test-Path -LiteralPath $relFile)) {
+    $rf = @()
+    try { $rf = @([System.IO.File]::ReadAllLines($relFile)) } catch { Write-Note "$relFile could not be read: $($_.Exception.Message)" }
+    if ($rf.Count -ne 2 -or $rf[0] -cnotmatch '^https://[A-Za-z0-9._~:/%-]+$' -or $rf[1] -cnotmatch '^[0-9a-f]{64}$') {
+      Fail $E_USAGE usage "$relFile is damaged (line 1 must be the release URL, line 2 a SHA-256); nothing installed. Run get.ps1 again, or set BUNDLE_URL" "Get-Content -LiteralPath $(Q $relFile)" none
+    }
+    $env:BUNDLE_URL = $rf[0]; $env:BUNDLE_SUMS_SHA256 = $rf[1]
+    Write-Note "using the release these scripts came with: $env:BUNDLE_URL"
+  }
 
   function Get-Sha([string]$p) { return (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLowerInvariant() }
   $work = Join-Path $env:TEMP ("agentic-privacy-install-" + [guid]::NewGuid().ToString('N'))

@@ -657,6 +657,20 @@ $r = Fx bundle-pin-empty checksum-mismatch @{ BUNDLE_URL = 'https://fx.invalid';
 Add-Result bundle-pin-empty-text $(if ((Read-Field $r.last error) -match 'not BUNDLE_SUMS_SHA256=;') { '' } else { ' refused for another reason' }) (Read-Field $r.last error)
 $r = Fx bundle-pin-right checksum-mismatch @{ BUNDLE_URL = 'https://fx.invalid'; FX_REL = $rel; BUNDLE_SUMS_SHA256 = (Get-FileHash -Algorithm SHA256 -LiteralPath "$rel\SHA256SUMS").Hash } install
 Add-Result bundle-pin-right-text $(if ((Read-Field $r.last error) -match 'lists no single') { '' } else { ' the right hash did not pass' }) (Read-Field $r.last error)
+# direct\RELEASE (get.ps1 writes it): a plain rerun uses that release and its pin, never the default release
+$rfn = "$FX\RELEASE"; $pin7 = '7'.PadLeft(64, '0')
+function Set-ReleaseFile([string]$t) { [System.IO.File]::WriteAllText($rfn, $t) }
+Set-ReleaseFile "https://fx.invalid/none`n$pin7`n"
+$r = Fx release-file-used download-failed @{ BUNDLE_URL = ''; BUNDLE_DIR = ''; RELEASE_FILE = $rfn; FX_REL = $rel } install
+$rn = Read-Field $r.last next
+Add-Result release-file-next $(if ($rn.Contains('https://fx.invalid/none') -and $rn.Contains($pin7)) { '' } else { " next=$rn;" }) 'the retry keeps the URL and the pin'
+Set-ReleaseFile "https://fx.invalid`n$pin7`n"
+$r = Fx release-file-pin checksum-mismatch @{ BUNDLE_URL = ''; BUNDLE_DIR = ''; RELEASE_FILE = $rfn; FX_REL = $rel } install
+[void](Fx release-file-override download-failed @{ BUNDLE_URL = 'https://fx.invalid/none'; BUNDLE_DIR = ''; RELEASE_FILE = $rfn; FX_REL = $rel } install)   # BUNDLE_URL wins over the file
+Set-ReleaseFile "https://fx.invalid`n"
+[void](Fx release-file-one-line usage @{ BUNDLE_URL = ''; BUNDLE_DIR = ''; RELEASE_FILE = $rfn } install)
+Set-ReleaseFile "http://fx.invalid/x; id`n$pin7`n"
+[void](Fx release-file-bad-url usage @{ BUNDLE_URL = ''; BUNDLE_DIR = ''; RELEASE_FILE = $rfn } install)
 [void](Fx bundle-url-http usage @{ BUNDLE_URL = 'http://fx.invalid' } install)
 [void](Fx release-404 download-failed @{ BUNDLE_URL = 'https://fx.invalid/none'; FX_REL = $rel } install)
 Copy-Item -LiteralPath $OWNER_KEY -Destination "$FX\k-same.json"
