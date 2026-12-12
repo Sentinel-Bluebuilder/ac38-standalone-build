@@ -444,6 +444,49 @@ function Get-Pick($nodes, [long]$cap) {
 function Format-Tdvpn([long]$b) { return ([decimal]$b / 1000000).ToString('0.######', $Inv) }
 function ConvertTo-BaseUnits([string]$t) { return [long][Math]::Round([decimal]::Parse($t, $Inv) * 1000000) }
 function Format-Sol([long]$l) { return ([decimal]$l / 1000000000).ToString('0.000000000', $Inv) }
+# Assert-Plan: NODE, MAX_PRICE, ESCROW, ALLOWANCE and UNITS, for connect.ps1 and fund-request.ps1
+function Assert-Plan {
+  # settings are checked before anything is read or signed (usage, exit 3)
+  foreach ($p in @(@('ESCROW', 'a whole number of base units above 0'), @('ALLOWANCE', 'a whole number of base units above 0'), @('UNITS', 'a whole number of GB above 0'))) {
+    $v = [Environment]::GetEnvironmentVariable($p[0])
+    if ($v -and $v -notmatch '^[1-9][0-9]*$') { Fail $E_USAGE usage "$($p[0]) must be $($p[1]) (got $v)" ((Unset $p[0]) + '; ' + (D $SCRIPT_NAME)) none }
+  }
+  if ($env:NODE -and $env:NODE -notmatch '^[1-9A-HJ-NP-Za-km-z]{32,44}$') { Fail $E_USAGE usage "NODE is not a base58 node address: $env:NODE" ((Unset NODE) + '; ' + (D $SCRIPT_NAME)) none }
+  if ($env:MAX_PRICE -and ($env:MAX_PRICE -notmatch '^([0-9]+([.][0-9]{1,6})?|[.][0-9]{1,6})$' -or (ConvertTo-BaseUnits $env:MAX_PRICE) -le 0)) {
+    Fail $E_USAGE usage "MAX_PRICE must be tDVPN per GB above 0, up to 6 decimals (got $env:MAX_PRICE)" ((Unset MAX_PRICE) + '; ' + (D $SCRIPT_NAME)) none
+  }
+}
+# Get-PriceCap <market>: MAX_PRICE, else p75, never below ALLOWANCE / 10 per unit
+function Get-PriceCap($mk) {
+  if ($env:MAX_PRICE) { return (ConvertTo-BaseUnits $env:MAX_PRICE) }
+  $cap = [long]$mk.P75
+  if ($env:ALLOWANCE) { $cap = [Math]::Max($cap, [long][Math]::Floor([long]$env:ALLOWANCE / 10 / [long]$UNITS)) }
+  return $cap
+}
+# Get-PlannedDeposit <nodes> <market>: the deposit connect.ps1's preview shows in this same environment, as
+# @{ deposit; price }: NODE's price or Get-Pick's under the cap, x UNITS, or ESCROW. Where connect.ps1 would stop and
+# name a setting to change (price-cap, escrow-too-small), it is the deposit after that change, and stderr says so
+function Get-PlannedDeposit($nodes, $mk) {
+  $cap = Get-PriceCap $mk
+  if ($env:NODE) {
+    $price = Get-Price (Read-Json (Invoke-Try none sentinel-dvpn @('node', 'show', $env:NODE)) 'node show')
+    if ($null -eq $price) { Fail $E_OTHER node-gone "node $env:NODE has no price in its account" ((Unset NODE) + '; ' + (D $SCRIPT_NAME)) none }
+  } else {
+    $pick = Get-Pick $nodes $cap
+    if ($pick) { $price = $pick.price }
+    else {
+      $low = (@($nodes | ForEach-Object { Get-Price $_ } | Where-Object { $null -ne $_ } | Measure-Object -Minimum)).Minimum
+      $price = if ($null -ne $low) { [long]$low } else { Write-Note "no live $PROTOCOL node with a price: counting with $(Format-Tdvpn $mk.P75) tDVPN/GB"; [long]$mk.P75 }
+    }
+  }
+  if ($price -gt $cap) { Write-Note "note: $(Format-Tdvpn $price) tDVPN/GB is above the cap $(Format-Tdvpn $cap); connect.ps1 stops with price-cap until MAX_PRICE=$(Format-Tdvpn $price)" }
+  $deposit = $price * [long]$UNITS
+  if ($env:ESCROW) {
+    $deposit = [long]$env:ESCROW; $first = [long][Math]::Floor(($price + 9) / 10)
+    if ($deposit -lt $first) { Write-Note "note: ESCROW=$env:ESCROW is below the node's first block, $first base units; connect.ps1 stops with escrow-too-small"; $deposit = $first }
+  }
+  return @{ deposit = [long]$deposit; price = [long]$price }
+}
 
 # --- keys ---
 function Get-OwnerKeyFile { if ($env:OWNER_KEYFILE) { return $env:OWNER_KEYFILE } return $OWNER_KEY_DEFAULT }

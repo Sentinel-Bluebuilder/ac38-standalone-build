@@ -13,19 +13,20 @@ $ScriptFile = $PSCommandPath; $ScriptArgs = $args; $STEP = 'fund-request'
 . (Join-Path $PSScriptRoot 'lib.ps1')
 Invoke-Direct {
   Read-Args @('--wait')
+  Assert-Plan   # the same settings and checks as connect.ps1
   Assert-Tool sentinel-dvpn; Assert-Tool curl
   Assert-Admin
 
-  # ask = 2 x p75 x UNITS; minimum = one deposit at the price connect.ps1 would pick (the same Get-Pick)
+  # minimum = the deposit connect.ps1's preview shows in this environment (NODE, MAX_PRICE, ESCROW, UNITS, PROTOCOL);
+  # ask = two deposits, at p75 or the planned price, whichever is higher. MIN_DVPN / WANT_DVPN set them outright
   $nodes = @(Read-Json (Invoke-Try none sentinel-dvpn @('node', 'search', '--service', $PROTOCOL, '--live')) 'node search' | Where-Object { $_ })
   $mk = Get-Market $nodes
-  $pick = Get-Pick $nodes $mk.P75
-  if (-not $pick) { Write-Note 'fund-request: no node at or under p75 in the list; the minimum uses p75' }
-  $pickPrice = if ($pick) { $pick.price } else { $mk.P75 }
-  $units = [long]$UNITS
-  $wantDvpn = if ($env:WANT_DVPN) { [long]$env:WANT_DVPN } else { 2 * $mk.P75 * $units }
-  $minDvpn = if ($env:MIN_DVPN) { [long]$env:MIN_DVPN } else { $pickPrice * $units }
-  Write-Note "market: $($mk.N) $PROTOCOL nodes, p75 $(Format-Tdvpn $mk.P75) tDVPN/GB; ask $(Format-Tdvpn $wantDvpn) tDVPN, minimum $(Format-Tdvpn $minDvpn) tDVPN (one deposit at $(Format-Tdvpn $pickPrice) tDVPN/GB x $units GB)"
+  $plan = Get-PlannedDeposit $nodes $mk
+  $ask = if ($env:ESCROW) { $plan.deposit } else { [Math]::Max([long]$mk.P75, $plan.price) * [long]$UNITS }
+  $wantDvpn = if ($env:WANT_DVPN) { [long]$env:WANT_DVPN } else { 2 * $ask }
+  $minDvpn = if ($env:MIN_DVPN) { [long]$env:MIN_DVPN } else { $plan.deposit }
+  Write-Note "market: $($mk.N) $PROTOCOL nodes, p75 $(Format-Tdvpn $mk.P75) tDVPN/GB; ask $(Format-Tdvpn $wantDvpn) tDVPN, minimum $(Format-Tdvpn $minDvpn) tDVPN ($(if ($env:MIN_DVPN) { 'MIN_DVPN' } else { "one deposit; the node's price is $(Format-Tdvpn $plan.price) tDVPN/GB, $UNITS GB" }))"
+  $carryEnv = if ($CARRY_ENV) { "$CARRY_ENV; " } else { '' }   # connect must run with the settings this minimum was counted for
   $minOwnerSol = if ($env:MIN_OWNER_SOL) { [long]$env:MIN_OWNER_SOL } else { 5000000L }
   $minDeviceSol = if ($env:MIN_DEVICE_SOL) { [long]$env:MIN_DEVICE_SOL } else { 10000000L }
 
@@ -54,17 +55,17 @@ Read back with plain JSON-RPC (lamports):
     Write-Note "owner $owner -> dvpn_base_units=$($bal.od) lamports=$($bal.ol); device $device -> lamports=$($bal.dl)"
     return ($bal.od -ge $minDvpn -and $bal.ol -ge $minOwnerSol -and $bal.dl -ge $minDeviceSol)
   }
-  $funded = [ordered]@{ then = (Get-Carry (D connect '--yes')); owner = $owner; device = $device; funded = $true }
-  if (Test-Funded) { Out-Summary fund-request (D connect) $funded; exit 0 }
+  $funded = [ordered]@{ then = (Get-Carry ($carryEnv + (D connect '--yes'))); owner = $owner; device = $device; funded = $true }
+  if (Test-Funded) { Out-Summary fund-request ($carryEnv + (D connect)) $funded; exit 0 }
   if ($ARG['wait']) {
     for ($i = 0; $i -lt 60; $i++) {
       Start-Sleep -Seconds 30
-      if (Test-Funded) { Out-Summary fund-request (D connect) $funded; exit 0 }
+      if (Test-Funded) { Out-Summary fund-request ($carryEnv + (D connect)) $funded; exit 0 }
     }
   }
   # the owner alone holds enough tDVPN and SOL for both keys: move the device's share yourself
-  $next = D fund-request '--wait'
-  if ($bal.od -ge $minDvpn -and $bal.dl -lt $minDeviceSol -and $bal.ol -ge ($minOwnerSol + 20000000 + 5000)) { $next = D fund-device '--sol 0.02 --yes' }
+  $next = $carryEnv + (D fund-request '--wait')
+  if ($bal.od -ge $minDvpn -and $bal.dl -lt $minDeviceSol -and $bal.ol -ge ($minOwnerSol + 20000000 + 5000)) { $next = $carryEnv + (D fund-device '--sol 0.02 --yes') }
   Write-Note "error: not funded yet"
   Out-Line ([ordered]@{ ok = $false; step = 'fund-request'; code = 'not-funded'; money = 'none'; moneyNote = 'Nothing was paid.'
       error = "owner $($bal.od) tDVPN base units + $($bal.ol) lamports (minimum $minDvpn + $minOwnerSol), device $($bal.dl) lamports (wants $minDeviceSol)"

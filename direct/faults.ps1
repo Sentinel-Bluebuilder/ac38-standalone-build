@@ -408,17 +408,35 @@ Pv key-open-warnings { param($j) @($j.warnings).Count -eq 1 -and $j.warnings[0] 
 [void](Fx fundreq-search-429 rpc-busy @{ FX_MATCH = 'node search'; FX_ERR = $E429 } fund-request)
 [void](Fx fundreq-balance-down rpc-unavailable @{ FX_MATCH = 'wallet balance'; FX_ERR = 'error: dial tcp: connection refused' } fund-request)
 # the minimum is one deposit at the node connect takes, never at a cheaper multi-protocol node connect skips
-function Get-FxMinimum([string]$err) { if ($err -match 'minimum ([0-9.]+) tDVPN \(one deposit') { return [long]([decimal]::Parse($Matches[1], [Globalization.CultureInfo]::InvariantCulture) * 1000000) } return -1L }
+function Get-FxMinimum([string]$err) { if ($err -match 'minimum ([0-9.]+) tDVPN \(one deposit;') { return [long]([decimal]::Parse($Matches[1], [Globalization.CultureInfo]::InvariantCulture) * 1000000) } return -1L }
 $plain = @{ NODE = ''; MAX_PRICE = ''; ESCROW = ''; ALLOWANCE = ''; UNITS = ''; MIN_DVPN = ''; WANT_DVPN = '' }   # unset: the defaults
 $fxNodes = '[' + ((@(63, 2000), @(1, 50000000), @(1, 50000000), @(1, 60000000) | ForEach-Object { '{"address":"FaultsShimNode","value":{"protocols":' + $_[0] + ',"channel_price_per_gb":' + $_[1] + '}}' }) -join ',') + ']'
 $r = Invoke-Fx ($plain + @{ FX_MATCH = 'node search'; FX_OUT = $fxNodes }) fund-request
 $m = Get-FxMinimum $r.err
 Add-Result fundreq-min-single $(if ($m -eq 50000000) { '' } else { ' want 50000000;' }) "minimum=$m with a 2000 base units multi-protocol node in the list"
-$r = Invoke-Fx $plain fund-request; $m = Get-FxMinimum $r.err
-$r = Invoke-Fx $plain connect; $dep = -2L
-try { $dep = [long](@(($r.last | ConvertFrom-Json).payees | Where-Object { $_.role -eq 'deposit' }) | Select-Object -First 1).baseUnits } catch { $dep = -2L; Log "connect preview: $($_.Exception.Message)" }
-if ($r.err -match 'spend from open channel') { Log 'fundreq-min-is-pick    SKIP: connect reuses an open channel, so its preview has no deposit'; $script:SKIPN++ }
-else { Add-Result fundreq-min-is-pick $(if ($m -gt 0 -and $m -eq $dep) { '' } else { ' they differ;' }) "fund-request minimum=$m, connect preview deposit=$dep (live nodes)" }
+# fundreq-min-is-pick: with the same environment, the minimum equals the deposit in connect's preview (live nodes)
+function Test-MinIsPick([string]$name, [hashtable]$envs, [bool]$last = $true) {   # $false: no preview from this node, try another
+  $e = $plain.Clone(); foreach ($k in $envs.Keys) { $e[$k] = $envs[$k] }
+  $m = Get-FxMinimum (Invoke-Fx $e fund-request).err
+  $r = Invoke-Fx $e connect; $dep = -2L
+  if ($r.err -match 'spend from open channel') { Log ('{0,-22} SKIP: connect reuses an open channel, so its preview has no deposit' -f $name); $script:SKIPN++; return $true }
+  $pd = @(); try { $pd = @(($r.last | ConvertFrom-Json).payees | Where-Object { $_.role -eq 'deposit' }) } catch { Log "    ${name}: connect's last line is not JSON: $($_.Exception.Message)" }
+  if ($pd.Count) { $dep = [long]$pd[0].baseUnits } elseif (-not $last) { return $false }
+  Add-Result $name $(if ($m -gt 0 -and $m -eq $dep) { '' } else { " they differ (connect code $(Read-Field $r.last code));" }) "minimum=$m, connect preview deposit=$dep"
+  return $true
+}
+[void](Test-MinIsPick fundreq-min-is-pick @{})
+[void](Test-MinIsPick fundreq-min-escrow @{ ESCROW = '5000000' })
+# NODE + MAX_PRICE: the dearest live nodes, so the price is not the default pick's; the first with a preview counts
+$liveJson = Real $REAL_DVPN @('node', 'search', '--service', 'wireguard', '--live'); $liveAt = $liveJson.IndexOf('[')   # Real adds stderr to the text: the list starts at its [
+$dear = @($(if ($liveAt -ge 0) { ConvertFrom-JsonList $liveJson.Substring($liveAt) }) | Where-Object { $_ -and "$($_.value.channel_price_per_gb)" -match '^[0-9]+$' } | Sort-Object { [long]$_.value.channel_price_per_gb } -Descending | Select-Object -First 4)
+if (-not $dear.Count) { Add-Result fundreq-min-node ' no live node to test with;' '' }
+for ($di = 0; $di -lt $dear.Count; $di++) {
+  $dp = ([decimal][long]$dear[$di].value.channel_price_per_gb / 1000000).ToString('0.######', [Globalization.CultureInfo]::InvariantCulture)
+  if (Test-MinIsPick fundreq-min-node @{ NODE = [string]$dear[$di].address; MAX_PRICE = $dp } ($di -eq $dear.Count - 1)) { Log "    fundreq-min-node ran at $dp tDVPN/GB (node $($di + 1) of $($dear.Count))"; break }
+}
+[void](Fx fundreq-max-price-bad usage @{ MAX_PRICE = 'abc' } fund-request)
+
 [void](Fx unfunded-sol not-funded $none fund-device @('--sol', '1', '--yes'))
 [void](Fx device-sol device-sol @{ FX_START_ERR = 'error: Transaction simulation failed: InvalidAccountForFee' } connect @('--yes'))
 

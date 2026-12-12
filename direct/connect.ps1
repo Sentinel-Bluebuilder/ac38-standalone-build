@@ -23,15 +23,7 @@ $ScriptFile = $PSCommandPath; $ScriptArgs = $args; $STEP = 'connect'
 . (Join-Path $PSScriptRoot 'lib.ps1')
 Invoke-Direct {
   Read-Args
-  # settings are checked before anything is read or signed (usage, exit 3)
-  foreach ($p in @(@('ESCROW', 'a whole number of base units above 0'), @('ALLOWANCE', 'a whole number of base units above 0'), @('UNITS', 'a whole number of GB above 0'))) {
-    $v = [Environment]::GetEnvironmentVariable($p[0])
-    if ($null -ne $v -and $v -notmatch '^[1-9][0-9]*$') { Fail $E_USAGE usage "$($p[0]) must be $($p[1]) (got $v)" ((Unset $p[0]) + '; ' + (D connect)) none }
-  }
-  if ($env:NODE -and $env:NODE -notmatch '^[1-9A-HJ-NP-Za-km-z]{32,44}$') { Fail $E_USAGE usage "NODE is not a base58 node address: $env:NODE" ((Unset NODE) + '; ' + (D connect)) none }
-  if ($env:MAX_PRICE -and ($env:MAX_PRICE -notmatch '^([0-9]+([.][0-9]{1,6})?|[.][0-9]{1,6})$' -or (ConvertTo-BaseUnits $env:MAX_PRICE) -le 0)) {
-    Fail $E_USAGE usage "MAX_PRICE must be tDVPN per GB above 0, up to 6 decimals (got $env:MAX_PRICE)" ((Unset MAX_PRICE) + '; ' + (D connect)) none
-  }
+  Assert-Plan
   Assert-Tool sentinel-dvpn; Assert-Tool curl
   Assert-Admin
   Assert-Protocol
@@ -58,10 +50,7 @@ Invoke-Direct {
   # per unit; escrow = node price x UNITS; grant cap = 10 escrows
   $nodes = @(Read-Json (Invoke-Try none sentinel-dvpn @('node', 'search', '--service', $PROTOCOL, '--live')) 'node search' | Where-Object { $_ })
   $mk = Get-Market $nodes
-  $priceCap = if ($env:MAX_PRICE) { ConvertTo-BaseUnits $env:MAX_PRICE } else { $mk.P75 }
-  if ($env:ALLOWANCE -and -not $env:MAX_PRICE -and $priceCap -lt [Math]::Floor([long]$env:ALLOWANCE / 10 / $units)) {
-    $priceCap = [long][Math]::Floor([long]$env:ALLOWANCE / 10 / $units)
-  }
+  $priceCap = Get-PriceCap $mk
   Write-Note "market: $($mk.N) $PROTOCOL nodes, p50 $(Format-Tdvpn $mk.P50) / p75 $(Format-Tdvpn $mk.P75) tDVPN/GB; cap $(Format-Tdvpn $priceCap) tDVPN/GB x $units GB"
 
   $grants = @(Read-Json (Invoke-Try none sentinel-dvpn @('grant', 'search', '--granter', $owner, '--grantee', $device)) 'grant search' | Where-Object { $_ })
