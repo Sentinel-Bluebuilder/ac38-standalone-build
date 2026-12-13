@@ -706,17 +706,34 @@ function Get-PublicIp([int]$sec = 10, [string]$socks = '') {
   }
   return 'unknown'
 }
-# Get-ExitIp <before> [socks]: the exit IP after a session starts. Up to 3 reads, 5 s apart, until one gives an address
-# other than <before> (a tunnel or proxy that needs a few more seconds, or one throttled read, must not end as
-# tunnel-failed with a deposit open). A proxy session reads through the proxy every time. Returns the last read
-function Get-ExitIp([string]$before, [string]$socks = '') {
-  $ip = 'unknown'
+# Get-PublicRoute: the interface that traffic to a public address leaves by now: @{ index; name }, or $null (unreadable)
+function Get-PublicRoute {
+  try {
+    $r = @(Find-NetRoute -RemoteIPAddress '1.1.1.1' -ErrorAction Stop | Where-Object { $_.InterfaceIndex }) | Select-Object -Last 1
+    if ($r) { return @{ index = [int]$r.InterfaceIndex; name = [string]$r.InterfaceAlias } }
+    Write-Note 'route to 1.1.1.1: no interface in the answer'
+  } catch { Write-Note "route to 1.1.1.1: $(Get-Squash $_.Exception.Message 200)" }
+  return $null
+}
+# Read-Exit <before> <socks> <node IP> <normal interface indexes>: the exit IP after a session starts, and whether it
+# proves the tunnel. A changed IP alone proves nothing: on a network with several public IPs it changes without a tunnel.
+# Returns @{ ip; state; route }, state: node (the node's address) | proxy (read through the session's proxy) | tunnel
+# (another address, and public traffic leaves by another interface) | normal | unread (the route) | same (no new address).
+# Up to 3 reads, 5 s apart, while the state proves no tunnel: one may need a few more seconds, or a read is throttled
+function Read-Exit([string]$before, [string]$socks, [string]$nodeIp, [int[]]$normal) {
   for ($n = 1; $n -le 3; $n++) {
-    $ip = Get-PublicIp 10 $socks
-    if ($ip -ne 'unknown' -and $ip -ne $before) { break }
-    if ($n -lt 3) { Write-Note "exit IP read $n of 3: $ip (before: $before); reading again in 5 s"; Start-Sleep -Seconds 5 }
+    $ip = Get-PublicIp 10 $socks; $route = $null
+    if ($ip -eq 'unknown' -or $ip -eq $before) { $state = 'same' }
+    elseif ($socks) { $state = 'proxy' }
+    elseif ($ip -eq $nodeIp) { $state = 'node' }
+    else {
+      $route = Get-PublicRoute
+      $state = if (-not $route) { 'unread' } elseif ($normal -contains $route.index) { 'normal' } else { 'tunnel' }
+    }
+    if ($state -in 'node', 'proxy', 'tunnel') { break }
+    if ($n -lt 3) { Write-Note "exit IP read $n of 3: $ip (before: $before$(if ($state -ne 'same') { "; route: $state" })); reading again in 5 s"; Start-Sleep -Seconds 5 }
   }
-  return $ip
+  return @{ ip = $ip; state = $state; route = $route }
 }
 # Invoke-SolRpc <json>: one JSON-RPC call to NODE_RPC, the parsed reply or $null (the caller codes the failure)
 function Invoke-SolRpc([string]$body) {

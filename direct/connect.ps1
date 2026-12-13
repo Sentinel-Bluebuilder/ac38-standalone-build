@@ -200,6 +200,9 @@ Invoke-Direct {
     [System.IO.File]::WriteAllLines($ROUTES, [string[]]$kept)
   }
   $beforeIp = Get-PublicIp 10
+  # the interfaces public traffic uses without this session: the default route's, and the one in use now (another VPN's)
+  $normalIf = @([int]$gw.ifIndex); $r0 = Get-PublicRoute
+  if ($r0) { $normalIf += $r0.index }
   # from here a deposit may open: a stop without a JSON line reports money as unclear
   $script:MONEY_STATE = if ($channel) { 'refund' } else { 'unclear' }
 
@@ -261,13 +264,20 @@ Invoke-Direct {
   # --- 5. exit IP (proxy protocols: through the session's SOCKS port) ---
   Start-Sleep -Seconds 3
   if ($proxy) { Write-Note "the session is a SOCKS proxy at $proxy; every exit IP read goes through it" }
-  $exitIp = Get-ExitIp $beforeIp $proxy   # up to 3 reads, 5 s apart
-  if ($exitIp -eq $beforeIp -or $exitIp -eq 'unknown') {
-    Fail $E_OTHER tunnel-failed "exit IP is $exitIp (before: $beforeIp); traffic is not going through the node ($PROTOCOL$(if ($proxy) { ", proxy $proxy" }))" `
+  $exit = Read-Exit $beforeIp $proxy $nodeIp $normalIf   # up to 3 reads, 5 s apart
+  $exitIp = $exit.ip
+  if ($exit.state -notin 'node', 'proxy', 'tunnel') {
+    $why = switch ($exit.state) {
+      'normal' { "exit IP changed from $beforeIp to $exitIp, but traffic still leaves by the normal interface $($exit.route.name); it is not going through the node ($PROTOCOL)" }
+      'unread' { "exit IP changed from $beforeIp to $exitIp, but the route to 1.1.1.1 cannot be read; it is not proven that traffic goes through the node ($PROTOCOL)" }
+      default { "exit IP is $exitIp (before: $beforeIp); traffic is not going through the node ($PROTOCOL$(if ($proxy) { ", proxy $proxy" }))" }
+    }
+    Fail $E_OTHER tunnel-failed $why `
       (Then (D disconnect) (D refund)) open "A deposit is open in channel $channel`: $(D disconnect), then $(D refund '--yes') closes it."
   }
   $extra = [ordered]@{ exitIp = $exitIp; beforeIp = $beforeIp; nodeIp = $nodeIp; node = $node; session = $session; channel = $channel; protocol = $run }
   if ($proxy) { $extra['proxy'] = $proxy }
+  if ($exit.state -eq 'tunnel') { $extra['note'] = "exit IP $exitIp is not the node's listed address $nodeIp; traffic leaves by interface $($exit.route.name)" }
   Out-Summary connect (D disconnect) $extra
   exit 0
 }

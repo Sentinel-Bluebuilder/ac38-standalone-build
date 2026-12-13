@@ -193,6 +193,11 @@ if ($body -match 'getBalance' -and $env:FX_CURL_BAL) { [Console]::Out.WriteLine(
 if ($body -match 'getTokenAccountsByOwner' -and $env:FX_CURL_TACCTS) { [Console]::Out.WriteLine($env:FX_CURL_TACCTS); exit 0 }
 if ($body -match 'sendTransaction') { if ($env:FX_CURL_SEND) { [Console]::Out.WriteLine($env:FX_CURL_SEND) } else { [Console]::Out.WriteLine('{"error":{"code":-32002,"message":"faults shim: send blocked"}}') }; exit 0 }
 if ($body -match 'getSignatureStatuses' -and $env:FX_CURL_STATUS) { [Console]::Out.WriteLine($env:FX_CURL_STATUS); exit 0 }
+if ($all -match 'ipify|ifconfig\.me' -and $env:FX_IPIFY_SEQ) {   # "before,after,...": one address per read, the last one stays
+  $n = 0; if (Test-Path -LiteralPath $env:FX_IPIFY_FILE) { $n = [int][System.IO.File]::ReadAllText($env:FX_IPIFY_FILE) }
+  [System.IO.File]::WriteAllText($env:FX_IPIFY_FILE, "$($n + 1)")
+  $q = $env:FX_IPIFY_SEQ.Split(','); [Console]::Out.WriteLine($q[[Math]::Min($n, $q.Count - 1)]); exit 0
+}
 if ($all -match 'ipify|ifconfig\.me' -and $env:FX_IPIFY) { [Console]::Out.WriteLine($env:FX_IPIFY); exit 0 }
 if ($env:FX_REL -and $all -match 'https://fx\.invalid/(\S+)') {
   $src = Join-Path $env:FX_REL $Matches[1]; $o = [array]::IndexOf($args, '-o')
@@ -306,7 +311,8 @@ function Invoke-Fx([hashtable]$envs, [string]$script, [string[]]$a = @()) {
   try {
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $psExe
-    $psi.Arguments = (@('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "direct\$script.ps1") + $a | ForEach-Object { if ("$_" -match '[\s"]' -or "$_" -eq '') { '"' + ("$_" -replace '"', '\"') + '"' } else { "$_" } }) -join ' '
+    $file = @("direct\$script.ps1"); if ($envs.FX_ROUTE_SEQ) { $file = @("$FX\bin\session.ps1") + $file }   # with the session stand-ins
+    $psi.Arguments = (@('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File') + $file + $a | ForEach-Object { if ("$_" -match '[\s"]' -or "$_" -eq '') { '"' + ("$_" -replace '"', '\"') + '"' } else { "$_" } }) -join ' '
     $psi.UseShellExecute = $false; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true; $psi.WorkingDirectory = $repo
     foreach ($k in $envs.Keys) { if ([string]$envs[$k] -ceq '<empty>') { $psi.EnvironmentVariables[$k] = '' } }   # set but empty
     $p = [System.Diagnostics.Process]::Start($psi)
@@ -684,6 +690,69 @@ if (Test-Need status-connected daemon) { Sj status-connected { param($j) $j.conn
 if (Test-Need status-ip-page daemon) { Sj status-ip-page { param($j) $j.connected -and $null -eq $j.exitIp } @{ FX_MATCH = 'client sessions'; FX_IPIFY = '<html>"rate limited"</html>'; FX_OUT = '{"sessions":[{"id":"fx-1","status":"active","node":"N1","service":"v2ray","channel":"C1"}]}' } status }
 [void](Fx usage-status-flag usage $none status @('--yes'))
 if (Test-Need tunnel-failed funded) { [void](Fx tunnel-failed tunnel-failed @{ FX_START_OUT = '{"session":{"id":"fx-s","channel":"FaultsShimChannel"}}' } connect @('--yes')) }
+# --- did traffic really move into the tunnel? a changed public IP alone is no proof ---
+# connect --yes end to end on fakes (no funds, daemon, route or public IP of this box): a fake grant, node and open
+# channel, so nothing is signed; session.ps1 stands in for the daemon check, the host routes and Find-NetRoute
+[System.IO.File]::WriteAllText("$FX\bin\session.ps1", @'
+# aliases win over the functions lib.ps1 defines and over module commands
+function global:Get-FxRunning { return $true }
+function global:Get-FxNothing { }
+function global:Get-FxGateway { return [pscustomobject]@{ ifIndex = 7; NextHop = '192.0.2.1' } }
+function global:Get-FxRoute {   # FX_ROUTE_SEQ "normal,tunnel,...": one per read, the first is the read before the start
+  $n = 0; if (Test-Path -LiteralPath $env:FX_ROUTE_FILE) { $n = [int][System.IO.File]::ReadAllText($env:FX_ROUTE_FILE) }
+  [System.IO.File]::WriteAllText($env:FX_ROUTE_FILE, "$($n + 1)")
+  $q = $env:FX_ROUTE_SEQ.Split(','); $w = $q[[Math]::Min($n, $q.Count - 1)]
+  if ($w -eq 'fail') { throw 'faults: no route answer' }
+  $i = @{ normal = @(7, 'FxEthernet'); vpn = @(8, 'FxOtherVpn'); tunnel = @(9, 'dvpn-fx') }[$w]
+  [pscustomobject]@{ InterfaceIndex = $i[0]; InterfaceAlias = $i[1]; IPAddress = '192.0.2.10' }
+  [pscustomobject]@{ InterfaceIndex = $i[0]; InterfaceAlias = $i[1]; NextHop = '0.0.0.0' }
+}
+Set-Alias -Scope Global Test-DaemonRunning Get-FxRunning
+Set-Alias -Scope Global Get-ActiveSession Get-FxNothing
+Set-Alias -Scope Global Get-DefaultRoute Get-FxGateway
+Set-Alias -Scope Global Add-HostRoute Get-FxNothing
+Set-Alias -Scope Global Find-NetRoute Get-FxRoute
+$script, $rest = $args
+& (Join-Path (Get-Location).Path $script) @rest
+exit $LASTEXITCODE
+'@)
+$FX_BEFORE = '203.0.113.10'; $FX_NODEIP = '198.51.100.7'
+# Ex <case> <public IPs read> <routes read> <test on the last line> [more env]
+function Ex([string]$name, [string]$ips, [string]$routes, [int]$wx, [scriptblock]$test, [hashtable]$more = @{}) {
+  foreach ($f in 'ip.n', 'route.n', 'grant.n') { if (Test-Path -LiteralPath "$FX\$f") { Remove-Item -LiteralPath "$FX\$f" -Force } }
+  $e = $plain.Clone()
+  $e.NODE = 'FaultsShimNode'; $e.MAX_PRICE = '60'; $e.PROTOCOL = 'wireguard'
+  $e.FX_SEQ_MATCH = 'grant s'; $e.FX_SEQ_FILE = "$FX\grant.n"   # grant search, then grant show
+  $e.FX_SEQ_OUT1 = '[{"address":"FaultsGrant1","value":{}}]'; $e.FX_SEQ_OUT2 = '{"address":"FaultsGrant1","value":{"allowance":50000000}}'
+  $e.FX_MATCH2 = 'node show'; $e.FX_OUT2 = "{`"address`":`"FaultsShimNode`",`"value`":{`"protocols`":1,`"channel_price_per_gb`":50000000,`"uri`":`"https://${FX_NODEIP}:8447`"}}"
+  $e.FX_MATCH = 'channel search'; $e.FX_OUT = "[$FX_MINE]"
+  $e.FX_START_OUT = '{"session":{"id":"fx-s","channel":"FaultsMyChan","service":"wireguard"}}'
+  $e.FX_IPIFY_SEQ = $ips; $e.FX_IPIFY_FILE = "$FX\ip.n"; $e.FX_ROUTE_SEQ = $routes; $e.FX_ROUTE_FILE = "$FX\route.n"
+  foreach ($k in $more.Keys) { $e[$k] = $more[$k] }
+  $r = Invoke-Fx $e connect @('--yes'); $why = ''
+  if (Test-Path -LiteralPath $rt) { Remove-Item -LiteralPath $rt -Force }   # the stand-in added no route
+  if ($r.rc -ne $wx) { $why += " exit=$($r.rc)(want $wx);" }
+  $sv = Test-Line $r.last; if ($sv) { $why += " schema: $sv;" }
+  $j = $null; $ok = $false; try { $j = $r.last | ConvertFrom-Json; $ok = [bool](& $test $j) } catch { $why += " test threw: $($_.Exception.Message);" }
+  if (-not $ok) { $why += " last line: $($r.last);" }
+  Add-Result $name $why ("exit=$($r.rc) code=$($j.code) money=$($j.money) exitIp=$($j.exitIp) note=$($j.note)$($j.error)")
+}
+$isFail = { param($j) $j.code -eq 'tunnel-failed' -and $j.money -eq 'open' }
+Ex rotate-no-tunnel "$FX_BEFORE,203.0.113.11" 'normal' 1 { param($j) (& $isFail $j) -and $j.error -ceq 'exit IP changed from 203.0.113.10 to 203.0.113.11, but traffic still leaves by the normal interface FxEthernet; it is not going through the node (wireguard)' }
+Ex rotate-route-unread "$FX_BEFORE,203.0.113.11" 'normal,fail' 1 { param($j) (& $isFail $j) -and $j.error -ceq 'exit IP changed from 203.0.113.10 to 203.0.113.11, but the route to 1.1.1.1 cannot be read; it is not proven that traffic goes through the node (wireguard)' }
+Ex rotate-other-vpn "$FX_BEFORE,203.0.113.11" 'vpn' 1 { param($j) (& $isFail $j) -and $j.error.Contains('the normal interface FxOtherVpn;') }
+Ex exit-same-ip $FX_BEFORE 'normal,tunnel' 1 { param($j) (& $isFail $j) -and $j.error.StartsWith('exit IP is 203.0.113.10 (before: 203.0.113.10)') }
+# the node's own address is proof by itself: ok even when the route cannot be read
+Ex exit-node-ip "$FX_BEFORE,$FX_NODEIP" 'normal,fail' 0 { param($j) $j.ok -and $j.exitIp -eq $FX_NODEIP -and $j.nodeIp -eq $FX_NODEIP -and $null -eq $j.note }
+Ex exit-other-tunnel "$FX_BEFORE,198.51.100.99" 'normal,tunnel' 0 { param($j) $j.ok -and $j.exitIp -eq '198.51.100.99' -and $j.note -ceq "exit IP 198.51.100.99 is not the node's listed address 198.51.100.7; traffic leaves by interface dvpn-fx" }
+# the IP rotates first, the tunnel comes up a read later
+Ex exit-late-tunnel "$FX_BEFORE,203.0.113.11,$FX_NODEIP" 'normal' 0 { param($j) $j.ok -and $j.exitIp -eq $FX_NODEIP -and $null -eq $j.note }
+Ex exit-late-route "$FX_BEFORE,203.0.113.11,198.51.100.99" 'normal,normal,tunnel' 0 { param($j) $j.ok -and $j.exitIp -eq '198.51.100.99' -and $j.note }
+# a proxy session: read through the proxy, the route stays normal by design
+Ex exit-proxy "$FX_BEFORE,198.51.100.99" 'normal' 0 { param($j) $j.ok -and $j.proxy -eq '127.0.0.1:1080' -and $null -eq $j.note } @{ FX_START_OUT = '{"session":{"id":"fx-s","channel":"FaultsMyChan","service":"wireguard","proxy_endpoint":"127.0.0.1:1080"}}' }
+# the real Find-NetRoute answers in the shape Get-PublicRoute reads
+$o = & $psExe -NoProfile -ExecutionPolicy Bypass -Command ('$ScriptFile = ''x''; $ScriptArgs = @(); $STEP = ''connect''; . ''' + (Join-Path $repo 'direct\lib.ps1') + '''; $r = Get-PublicRoute; "$($r.index)|$($r.name)"')
+Add-Result route-real $(if ("$o" -match '^[1-9][0-9]*\|\S') { '' } else { " got: $o;" }) "interface $o"
 # node-unreachable (connect.sh 69137c0): the node's session API times out after the deposit opened
 $EUNREACH = 'error: opening session: Post "https://192.0.2.7:8447/v1/sessions": performing request: context deadline exceeded (Client.Timeout exceeded while awaiting headers)'
 $openCh = '[{"address":"FaultsOpenChan1","value":{"status":0,"node":"FaultsNode1","voucher_signer":"' + $DEVICE + '"}}]'
