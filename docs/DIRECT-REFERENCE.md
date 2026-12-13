@@ -19,7 +19,7 @@ A preview also says who gets paid, the fee and the rent:
 | `feeLamports` | the network fees this step pays |
 | `feeSource` | how the fee was counted: fixed, 5000 lamports per signature, one signature per transaction |
 | `rentLamports` | the rent this step pays for new accounts (it comes back when they close) |
-| `rentSource` | where the rent amounts come from: measured on devnet on 2026-11-20 |
+| `rentSource` | where the rent amounts come from: read from the network now or, when it does not answer, measured on devnet on 2026-11-20 |
 
 Every script at a glance (rent read on devnet on 2026-12-13, see "Money rules"; the preview names the exact
 amounts). On Windows each script has the same name with `.ps1`:

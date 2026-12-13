@@ -517,6 +517,18 @@ foreach ($w in @('fundreq-below-block', 4000000, @{}), @('fundreq-small-min', 60
   $nx = [string](Read-Field $r.last next)
   Add-Result "$($w[0])-next" $(if ($nx -match 'fund-request\.ps1 --wait$' -and $nx -notmatch "ESCROW='5000000'") { '' } else { " next=$nx;" }) $nx
 }
+# a new install: the device has 0 SOL. The owner can cover its share: small deposit, then fund-device; else wait
+foreach ($w in @('fundreq-small-nosol', 900000000, '', "^\`$env:ESCROW='5000000'; .*fund-request\.ps1`$"),
+    @('fundreq-small-chain', 900000000, '5000000', "^\`$env:ESCROW='5000000'; .*fund-device\.ps1 --sol 0\.02 --yes.*fund-request\.ps1"),
+    @('fundreq-small-poor', 25004999, '', 'fund-request\.ps1 --wait$')) {
+  $e = $plain.Clone(); $e.MAX_PRICE = '60'; $e.ESCROW = $w[2]
+  $e.FX_SEQ_MATCH = 'node search'; $e.FX_SEQ_FILE = "$FX\nodes.n"; $e.FX_SEQ_OUT1 = $fxOne; $e.FX_SEQ_OUT2 = $fxOne
+  $e.FX_MATCH2 = "--owner $DEVICE"; $e.FX_OUT2 = '{"dvpn_base_units":0,"lamports":0}'
+  $e.FX_MATCH = 'wallet balance'; $e.FX_OUT = "{`"dvpn_base_units`":6000000,`"lamports`":$($w[1])}"
+  $r = Fx $w[0] not-funded $e fund-request
+  $nx = [string](Read-Field $r.last next)
+  Add-Result "$($w[0])-next" $(if ($nx -match $w[3]) { '' } else { " next=$nx;" }) $nx
+}
 # the grant cap in deposits: 10 only for the default cap (preview with no grant: 6 tDVPN cap, 5 tDVPN deposits)
 Pv cap-room-one { param($j) $j.what.Contains('room for 1 deposit of 5 tDVPN') -and -not $j.what.Contains('10 deposits') } @{ NODE = $NODE_OK; MAX_PRICE = '500'; ESCROW = '5000000'; ALLOWANCE = '6000000'; FX_MATCH = 'grant search'; FX_OUT = '[]'; FX_MATCH2 = 'channel search'; FX_OUT2 = '[]' } connect
 Pv cap-room-default { param($j) $j.what.Contains('10 deposits at this price') } @{ NODE = $NODE_OK; MAX_PRICE = '500'; ESCROW = '5000000'; ALLOWANCE = ''; FX_MATCH = 'grant search'; FX_OUT = '[]'; FX_MATCH2 = 'channel search'; FX_OUT2 = '[]' } connect
@@ -678,16 +690,12 @@ $fxTas = '{"result":{"value":[' + $fxTa.Replace('%N', '1').Replace('%L', '2000')
 if (Test-Need close-all-2-accounts funded) { Pv close-all-2-accounts { param($j) @($j.payees | Where-Object { $_.role -eq 'transfer' -and $_.to -eq $HOLDER -and $_.baseUnits -eq 3000000 -and $_.lamports -eq 5000 }).Count -eq 1 } @{ FX_CURL_TACCTS = $fxTas } close-all @('--to', $HOLDER) }
 
 # --- sessions and tunnel ---
-if (Test-Need already-connected funded) { [void](OkCase already-connected 0 '' @{ FX_MATCH = 'client sessions'; FX_OUT = "{`"sessions`":[{`"id`":`"fx-1`",`"status`":`"active`",`"node`":`"$NO_TA`",`"channel`":`"$NO_TA`",`"service`":`"wireguard`"}]}" } connect) }
 if (Test-Need session-active-refd daemon) {
   $r = Fx session-active-refd session-active @{ FX_MATCH = 'client sessions'; FX_OUT = '{"sessions":[{"id":"fx-1","status":"active"}]}' } refund
   Add-Result session-active-look $(if ((Read-Field $r.last next) -match 'direct\\status\.ps1$') { '' } else { ' next is not status.ps1' }) (Read-Field $r.last next)
 } else { $script:SKIPN++; Log 'session-active-look   SKIP: needs daemon (follows session-active-refd)' }
 if (Test-Need status-none daemon) { Sj status-none { param($j) $j.connected -eq $false -and $null -eq $j.next -and $null -eq $j.session -and $null -eq $j.exitIp } @{ FX_MATCH = 'client sessions'; FX_OUT = '{"sessions":[]}' } status }
 if (Test-Need status-ended daemon) { Sj status-ended { param($j) $j.connected -eq $false -and $null -eq $j.next } @{ FX_MATCH = 'client sessions'; FX_OUT = '{"sessions":[{"id":"fx-0","status":"ended","node":"N0"}]}' } status }
-if (Test-Need status-connected daemon) { Sj status-connected { param($j) $j.connected -and $j.session -eq 'fx-1' -and $j.node -eq 'FaultsNode1' -and $j.protocol -eq 'wireguard' -and $j.channel -eq 'FaultsChan1' -and $j.exitIp -eq '203.0.113.9' -and $j.next -match 'disconnect\.ps1  # only if this run started' } `
-  @{ FX_MATCH = 'client sessions'; FX_IPIFY = '203.0.113.9'; FX_OUT = '{"sessions":[{"id":"fx-0","status":"ended"},{"id":"fx-1","status":"active","node":"FaultsNode1","service":"wireguard","channel":"FaultsChan1"}]}' } status }
-if (Test-Need status-ip-page daemon) { Sj status-ip-page { param($j) $j.connected -and $null -eq $j.exitIp } @{ FX_MATCH = 'client sessions'; FX_IPIFY = '<html>"rate limited"</html>'; FX_OUT = '{"sessions":[{"id":"fx-1","status":"active","node":"N1","service":"v2ray","channel":"C1"}]}' } status }
 [void](Fx usage-status-flag usage $none status @('--yes'))
 if (Test-Need tunnel-failed funded) { [void](Fx tunnel-failed tunnel-failed @{ FX_START_OUT = '{"session":{"id":"fx-s","channel":"FaultsShimChannel"}}' } connect @('--yes')) }
 # --- did traffic really move into the tunnel? a changed public IP alone is no proof ---
@@ -708,12 +716,12 @@ function global:Get-FxRoute {   # FX_ROUTE_SEQ "normal,tunnel,...": one per read
   [pscustomobject]@{ InterfaceIndex = $i[0]; InterfaceAlias = $i[1]; NextHop = '0.0.0.0' }
 }
 Set-Alias -Scope Global Test-DaemonRunning Get-FxRunning
-Set-Alias -Scope Global Get-ActiveSession Get-FxNothing
+if ($env:FX_MATCH -ne 'client sessions') { Set-Alias -Scope Global Get-ActiveSession Get-FxNothing }
 Set-Alias -Scope Global Get-DefaultRoute Get-FxGateway
 Set-Alias -Scope Global Add-HostRoute Get-FxNothing
 Set-Alias -Scope Global Find-NetRoute Get-FxRoute
-$script, $rest = $args
-& (Join-Path (Get-Location).Path $script) @rest
+$rest = @($args | Select-Object -Skip 1)   # an array: splatting one string would pass its characters
+& (Join-Path (Get-Location).Path $args[0]) @rest
 exit $LASTEXITCODE
 '@)
 $FX_BEFORE = '203.0.113.10'; $FX_NODEIP = '198.51.100.7'
@@ -721,12 +729,12 @@ $FX_BEFORE = '203.0.113.10'; $FX_NODEIP = '198.51.100.7'
 function Ex([string]$name, [string]$ips, [string]$routes, [int]$wx, [scriptblock]$test, [hashtable]$more = @{}) {
   foreach ($f in 'ip.n', 'route.n', 'grant.n') { if (Test-Path -LiteralPath "$FX\$f") { Remove-Item -LiteralPath "$FX\$f" -Force } }
   $e = $plain.Clone()
-  $e.NODE = 'FaultsShimNode'; $e.MAX_PRICE = '60'; $e.PROTOCOL = 'wireguard'
+  $e.NODE = $NO_TA; $e.MAX_PRICE = '60'; $e.PROTOCOL = 'wireguard'   # an address shape the schema takes
   $e.FX_SEQ_MATCH = 'grant s'; $e.FX_SEQ_FILE = "$FX\grant.n"   # grant search, then grant show
   $e.FX_SEQ_OUT1 = '[{"address":"FaultsGrant1","value":{}}]'; $e.FX_SEQ_OUT2 = '{"address":"FaultsGrant1","value":{"allowance":50000000}}'
-  $e.FX_MATCH2 = 'node show'; $e.FX_OUT2 = "{`"address`":`"FaultsShimNode`",`"value`":{`"protocols`":1,`"channel_price_per_gb`":50000000,`"uri`":`"https://${FX_NODEIP}:8447`"}}"
-  $e.FX_MATCH = 'channel search'; $e.FX_OUT = "[$FX_MINE]"
-  $e.FX_START_OUT = '{"session":{"id":"fx-s","channel":"FaultsMyChan","service":"wireguard"}}'
+  $e.FX_MATCH2 = 'node show'; $e.FX_OUT2 = "{`"address`":`"$NO_TA`",`"value`":{`"protocols`":1,`"channel_price_per_gb`":50000000,`"uri`":`"https://${FX_NODEIP}:8447`"}}"
+  $e.FX_MATCH = 'channel search'; $e.FX_OUT = "[$($FX_MINE.Replace('FaultsMyChan', $NO_TA))]"
+  $e.FX_START_OUT = "{`"session`":{`"id`":`"fx-s`",`"channel`":`"$NO_TA`",`"service`":`"wireguard`"}}"
   $e.FX_IPIFY_SEQ = $ips; $e.FX_IPIFY_FILE = "$FX\ip.n"; $e.FX_ROUTE_SEQ = $routes; $e.FX_ROUTE_FILE = "$FX\route.n"
   foreach ($k in $more.Keys) { $e[$k] = $more[$k] }
   $r = Invoke-Fx $e connect @('--yes'); $why = ''
@@ -743,15 +751,44 @@ Ex rotate-route-unread "$FX_BEFORE,203.0.113.11" 'normal,fail' 1 { param($j) (& 
 Ex rotate-other-vpn "$FX_BEFORE,203.0.113.11" 'vpn' 1 { param($j) (& $isFail $j) -and $j.error.Contains('the normal interface FxOtherVpn;') }
 Ex exit-same-ip $FX_BEFORE 'normal,tunnel' 1 { param($j) (& $isFail $j) -and $j.error.StartsWith('exit IP is 203.0.113.10 (before: 203.0.113.10)') }
 # the node's own address is proof by itself: ok even when the route cannot be read
-Ex exit-node-ip "$FX_BEFORE,$FX_NODEIP" 'normal,fail' 0 { param($j) $j.ok -and $j.exitIp -eq $FX_NODEIP -and $j.nodeIp -eq $FX_NODEIP -and $null -eq $j.note }
-Ex exit-other-tunnel "$FX_BEFORE,198.51.100.99" 'normal,tunnel' 0 { param($j) $j.ok -and $j.exitIp -eq '198.51.100.99' -and $j.note -ceq "exit IP 198.51.100.99 is not the node's listed address 198.51.100.7; traffic leaves by interface dvpn-fx" }
+Ex exit-node-ip "$FX_BEFORE,$FX_NODEIP" 'normal,fail' 0 { param($j) $j.ok -and $j.systemWide -is [bool] -and -not $j.systemWide -and $j.exitIp -eq $FX_NODEIP -and $j.nodeIp -eq $FX_NODEIP -and $null -eq $j.note }
+Ex exit-node-wide "$FX_BEFORE,$FX_NODEIP" 'normal,tunnel' 0 { param($j) $j.ok -and $j.systemWide -eq $true -and $null -eq $j.note }
+Ex exit-other-tunnel "$FX_BEFORE,198.51.100.99" 'normal,tunnel' 0 { param($j) $j.ok -and $j.systemWide -eq $true -and $j.exitIp -eq '198.51.100.99' -and $j.note -ceq "exit IP 198.51.100.99 is not the node's listed address 198.51.100.7; traffic leaves by interface dvpn-fx" }
 # the IP rotates first, the tunnel comes up a read later
 Ex exit-late-tunnel "$FX_BEFORE,203.0.113.11,$FX_NODEIP" 'normal' 0 { param($j) $j.ok -and $j.exitIp -eq $FX_NODEIP -and $null -eq $j.note }
 Ex exit-late-route "$FX_BEFORE,203.0.113.11,198.51.100.99" 'normal,normal,tunnel' 0 { param($j) $j.ok -and $j.exitIp -eq '198.51.100.99' -and $j.note }
-# a proxy session: read through the proxy, the route stays normal by design
-Ex exit-proxy "$FX_BEFORE,198.51.100.99" 'normal' 0 { param($j) $j.ok -and $j.proxy -eq '127.0.0.1:1080' -and $null -eq $j.note } @{ FX_START_OUT = '{"session":{"id":"fx-s","channel":"FaultsMyChan","service":"wireguard","proxy_endpoint":"127.0.0.1:1080"}}' }
+# V2Ray, Xray: the read through the SOCKS port proves the session; systemWide says whether the route moved too. Windows
+# does move it (whole-device mode is the daemon's default here), a proxy-only session does not
+$fxV2 = @{ PROTOCOL = 'v2ray'; FX_START_OUT = "{`"session`":{`"id`":`"fx-s`",`"channel`":`"$NO_TA`",`"service`":`"v2ray`",`"proxy_endpoint`":`"127.0.0.1:1080`"}}" }
+Ex exit-proxy-wide "$FX_BEFORE,198.51.100.99" 'normal,tunnel' 0 { param($j) $j.ok -and $j.systemWide -eq $true -and $j.protocol -eq 'v2ray' -and $j.proxy -eq '127.0.0.1:1080' -and $null -eq $j.note } $fxV2
+Ex exit-proxy-only "$FX_BEFORE,198.51.100.99" 'normal' 0 { param($j) $j.ok -and $j.systemWide -is [bool] -and -not $j.systemWide -and $j.proxy -eq '127.0.0.1:1080' } $fxV2
+# a session the daemon calls active: connect (alreadyConnected) and status say connected only with the same proof
+$fxAct = @{ FX_MATCH = 'client sessions'; FX_OUT = "{`"sessions`":[{`"id`":`"fx-0`",`"status`":`"ended`"},{`"id`":`"fx-1`",`"status`":`"active`",`"node`":`"$NO_TA`",`"service`":`"wireguard`",`"channel`":`"$NO_TA`"}]}"; FX_IPIFY = '203.0.113.9' }
+function Act([string]$name, [string]$script, [string]$route, [string]$nodeIp, [int]$wx, [scriptblock]$test, [hashtable]$more = @{}) {
+  if (Test-Path -LiteralPath "$FX\route.n") { Remove-Item -LiteralPath "$FX\route.n" -Force }
+  $e = $plain.Clone(); foreach ($k in $fxAct.Keys) { $e[$k] = $fxAct[$k] }
+  $e.FX_ROUTE_SEQ = $route; $e.FX_ROUTE_FILE = "$FX\route.n"; foreach ($k in $more.Keys) { $e[$k] = $more[$k] }
+  if ($nodeIp) { [void](New-Item -ItemType Directory -Force -Path (Split-Path -Parent $rt)); [System.IO.File]::WriteAllLines($rt, [string[]]@($nodeIp)) }
+  $r = Invoke-Fx $e $script; $why = ''
+  if (Test-Path -LiteralPath $rt) { Remove-Item -LiteralPath $rt -Force }
+  if ($r.rc -ne $wx) { $why += " exit=$($r.rc)(want $wx);" }
+  $sv = Test-Line $r.last; if ($sv) { $why += " schema: $sv;" }
+  $ok = $false; try { $ok = [bool](& $test ($r.last | ConvertFrom-Json)) } catch { $why += " test threw: $($_.Exception.Message);" }
+  if (-not $ok) { $why += " last line: $($r.last);" }
+  Add-Result $name $why "exit=$($r.rc) exitIp=$(Read-Field $r.last exitIp) $(Read-Field $r.last error)"
+}
+$isOpen = { param($j) $j.code -eq 'tunnel-failed' -and $j.money -eq 'open' -and $j.moneyNote.StartsWith('A deposit is open for session fx-1. If this run started it:') -and $j.next -match 'disconnect\.ps1  # only if this run started the session$' }
+$stillOut = 'session fx-1 is active (public IP 203.0.113.9), but traffic still leaves by the normal interface FxEthernet; it is not going through the node'
+Act already-no-tunnel connect normal '' 1 { param($j) (& $isOpen $j) -and $j.error -ceq $stillOut }
+Act status-no-tunnel status normal '' 1 { param($j) (& $isOpen $j) -and $j.error -ceq $stillOut }
+Act status-route-unread status fail '' 1 { param($j) (& $isOpen $j) -and $j.error.EndsWith('but the route to 1.1.1.1 cannot be read; it is not proven that traffic goes through the node') }
+Act already-connected connect tunnel '' 0 { param($j) $j.ok -and $j.alreadyConnected -and $j.systemWide -eq $true -and $j.exitIp -eq '203.0.113.9' }
+Act already-node-ip connect normal '203.0.113.9' 0 { param($j) $j.ok -and $j.alreadyConnected -and $j.systemWide -is [bool] -and -not $j.systemWide }
+Act status-connected status tunnel '' 0 { param($j) $j.connected -and $j.session -eq 'fx-1' -and $j.node -eq $NO_TA -and $j.protocol -eq 'wireguard' -and $j.channel -eq $NO_TA -and $j.exitIp -eq '203.0.113.9' -and $j.next -match 'disconnect\.ps1  # only if this run started' }
+Act status-ip-page status tunnel '' 0 { param($j) $j.connected -and $null -eq $j.exitIp } @{ FX_IPIFY = '<html>"rate limited"</html>' }
+Act status-proxy status normal '' 0 { param($j) $j.connected -and $j.exitIp -eq '203.0.113.9' } @{ FX_OUT = '{"sessions":[{"id":"fx-1","status":"active","node":"N1","service":"v2ray","channel":"C1","proxy_endpoint":"127.0.0.1:1080"}]}' }
 # the real Find-NetRoute answers in the shape Get-PublicRoute reads
-$o = & $psExe -NoProfile -ExecutionPolicy Bypass -Command ('$ScriptFile = ''x''; $ScriptArgs = @(); $STEP = ''connect''; . ''' + (Join-Path $repo 'direct\lib.ps1') + '''; $r = Get-PublicRoute; "$($r.index)|$($r.name)"')
+$o = & $psExe -NoProfile -ExecutionPolicy Bypass -Command ('$ScriptFile = ''x''; $ScriptArgs = @(); $STEP = ''connect''; . ''' + (Join-Path $repo 'direct\lib.ps1') + '''; $r = Get-PublicRoute; [string]$r.index + ''|'' + $r.name')
 Add-Result route-real $(if ("$o" -match '^[1-9][0-9]*\|\S') { '' } else { " got: $o;" }) "interface $o"
 # node-unreachable (connect.sh 69137c0): the node's session API times out after the deposit opened
 $EUNREACH = 'error: opening session: Post "https://192.0.2.7:8447/v1/sessions": performing request: context deadline exceeded (Client.Timeout exceeded while awaiting headers)'

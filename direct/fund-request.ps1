@@ -67,9 +67,11 @@ Read back with plain JSON-RPC (lamports):
   $next = $carryEnv + (D fund-request '--wait')
   $small = ''
   # less than the planned deposit, but at least the node's first 100 MB block: a smaller first deposit works now,
-  # instead of waiting for money that may never come. Not with --wait, MIN_DVPN or ESCROW: those were chosen
+  # instead of waiting for money that may never come. Not with --wait, MIN_DVPN or ESCROW: those were chosen. The SOL must
+  # be there: both minimums met, or a short device (0 on a new install) whose share the owner can cover: the next run
+  # then names fund-device.ps1
   $block = [long][Math]::Floor(($plan.price + 9) / 10)
-  if (-not $ARG['wait'] -and -not $env:MIN_DVPN -and -not $env:ESCROW -and $block -gt 0 -and $bal.od -ge $block -and $bal.od -lt $minDvpn -and $bal.ol -ge $minOwnerSol -and $bal.dl -ge $minDeviceSol) {
+  if (-not $ARG['wait'] -and -not $env:MIN_DVPN -and -not $env:ESCROW -and $block -gt 0 -and $bal.od -ge $block -and $bal.od -lt $minDvpn -and $bal.ol -ge $minOwnerSol -and ($bal.dl -ge $minDeviceSol -or $bal.ol -ge ($minOwnerSol + 20000000 + 5000))) {
     $next = (SetEnv ESCROW "$block") + '; ' + $carryEnv + (D fund-request)
     $small = "; that is enough for a small first deposit: ESCROW=$block base units ($(Format-Tdvpn $block) tDVPN, the node's first 100 MB block)"
   }

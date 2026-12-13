@@ -13,6 +13,8 @@ Other systems (Linux arm64, Intel Mac, Android): the scripts answer `unsupported
 **1. Install.** Nothing is paid. It downloads the release, checks every file's SHA-256 and makes a new, empty owner key.
 **Already have a funded key file? Use the install line [further down](#already-have-a-funded-key-file) instead.**
 
+**On a remote server over SSH?** Read ["Remote box"](#remote-box-ssh-kill-switch-and-lock-out) before you connect.
+
 Linux or macOS (asks for `sudo`):
 
 ```sh
@@ -28,6 +30,9 @@ irm https://github.com/Sentinel-Bluebuilder/agentic-privacy-solana-devnet/releas
 cd agentic-privacy
 ```
 
+On Linux this also installs packages with `apt` (compiler tools and a kernel module for AmneziaWG) and restarts some system
+services. It can take a few minutes.
+
 **2. Use it.** Run the scripts from that folder. On Windows, read `sh direct/<name>.sh` below as
 `powershell -NoProfile -ExecutionPolicy Bypass -File direct\<name>.ps1`; the flags are the same.
 
@@ -42,6 +47,12 @@ sh direct/refund.sh --yes       # get the unused deposit back: starts a 2 h wait
 sh direct/close-all.sh --to <address> --yes   # after that wait: refund, revoke, send both keys' funds to <address>
 ```
 
+- **Check it yourself.** `connect` prints `beforeIp`, `exitIp` and `nodeIp`: it works when `exitIp` is `nodeIp` and not `beforeIp`.
+  For the same check by hand, run `curl https://api.ipify.org` before and after (V2Ray and Xray on Linux: through the proxy, see below).
+- **The refund wait needs nobody.** `refund --yes` answers with a `next` that starts with a 2 hour sleep. You may stop the
+  machine instead and run `refund --yes` after that time: the deposit is on the chain, not on your computer. Keep the owner key.
+- **"RPC busy (429)"** means the free public Solana server limited you. The scripts wait 30 seconds and try again. If it happens
+  often, set `RPC_URL` to your own devnet RPC.
 - **Follow `next`.** Every script ends with one JSON line, and its `next` is the command to run, written for your system.
 - **Funding is free, but a person has to do it** in a browser: devnet tDVPN from <https://faucet.sentinel.co> (one request =
   100 tDVPN) and devnet SOL from <https://faucet.solana.com>. `fund-request` prints the message to send them, with your address.
@@ -52,6 +63,9 @@ sh direct/close-all.sh --to <address> --yes   # after that wait: refund, revoke,
   ESCROW=5000000 ALLOWANCE=10000000 sh direct/fund-request.sh     # is 5 tDVPN per deposit, 10 in total, enough?
   ESCROW=5000000 ALLOWANCE=10000000 sh direct/connect.sh          # preview; then the same line with --yes
   ```
+
+  `ALLOWANCE` is your total limit: for at most 6 tDVPN, use `ALLOWANCE=6000000`. Keep both settings on **every** line, or set
+  them once with `export ESCROW=5000000 ALLOWANCE=10000000`. Without them, `connect --yes` deposits the price of a whole GB.
 
 - **`<address>`** for `close-all` is the wallet that gets everything back, usually your funder's. It must already hold
   tDVPN, or `close-all` stops with `no-token-account` (exit 4) before it signs anything.
@@ -70,9 +84,10 @@ Set these before the command: `PROTOCOL=v2ray sh direct/connect.sh`, or on Windo
 | `ALLOWANCE` | **the spending cap:** the most the device may ever lock in deposits, in base units. A running total; refunds do not give it back | 10 deposits |
 | `NODE` | one node's address | the cheapest node that runs only your protocol |
 
-- **V2Ray and Xray change only the traffic you send through them.** They open a local SOCKS proxy instead of a system-wide
-  tunnel. `connect` prints its address as `proxy`; try `curl -x socks5h://127.0.0.1:1080 https://api.ipify.org`. The other four
-  protocols route the whole machine.
+- **V2Ray and Xray on Linux change only the traffic you send through them.** They open a local SOCKS proxy and no system-wide
+  tunnel: everything else still leaves from your own IP. `connect` prints the proxy's address as `proxy`; try
+  `curl -x socks5h://127.0.0.1:1080 https://api.ipify.org`. On **Windows and macOS** they open the same proxy and also route the
+  whole machine. The other four protocols route the whole machine on every system.
 - **A first try with a small deposit:** at 50 tDVPN per GB, `ESCROW=5000000` locks 5 tDVPN for 100 MB. That is one signed block,
   so the node may keep **all of it**, even after a few KB. Without `ALLOWANCE` the cap is 10 such deposits, 50 tDVPN.
 - **Cost:** the device signs for traffic 100 MB at a time, in advance, and the node may keep all of a signed block. The rest
@@ -97,7 +112,8 @@ irm https://github.com/Sentinel-Bluebuilder/agentic-privacy-solana-devnet/releas
 cd agentic-privacy
 ```
 
-Then go on with step 2 above.
+Then go on with step 2 above. The installer makes a new device key, and it starts with 0 SOL: `fund-request` names
+`fund-device.sh --yes`, which moves 0.02 SOL from your key to it.
 
 ## For AI agents: the MCP server
 
@@ -200,7 +216,8 @@ the owner key can still close that device's deposits (`refund --yes`) and withdr
 
 ## Remote box (SSH): kill switch and lock-out
 
-This section is about Linux. On every system the installer turns the kill switch off.
+The commands here are for Linux. On every system the installer turns the kill switch off, and on every system a connection that
+routes the whole machine can cut off a remote session (SSH, remote desktop) that comes from another address.
 
 `sentinel-dvpnd init` writes `kill_switch = 'on'`. That installs an nftables output chain with
 `policy drop`, which allows only loopback, the tunnel, the node, the RPC and DHCP. It has no rule for
@@ -216,6 +233,15 @@ turns it on; only do that on a machine you sit at. A later rerun without `KILL_S
 Even with the kill switch off, the tunnel takes the default route, and the SSH replies leave through it.
 `connect.sh` adds a `/32` route for your SSH client's IP (from `$SSH_CONNECTION`) via the normal gateway.
 The daemon's routing rule (`lookup main suppress_prefixlength 0`) lets that `/32` win.
+
+**Your address may change between SSH sessions** (Google Cloud's IAP, a bastion, a mobile network). Only the address of the
+session that started `connect.sh` is kept, so a new session may not get in while the VPN is on. Do connect, test and disconnect
+in one session, or keep the whole range outside the tunnel first. For Google's IAP:
+
+```sh
+sudo ip route add 35.235.240.0/20 $(ip route show default | head -1 | cut -d' ' -f2-5)   # before connect
+sudo ip route del 35.235.240.0/20                                                        # after disconnect
+```
 
 **Locked out anyway?** Use the cloud's serial console, or reboot the VM. The tunnel and routes are not
 persistent, and the service starts with no session. Then run `sudo sentinel-dvpnd doctor --instance c1`.

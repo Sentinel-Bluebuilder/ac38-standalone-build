@@ -10,7 +10,8 @@
 #    "channel":...|null,"exitIp":...|null,"next":...|null,"onlyIf":...}
 # next is null when nothing is connected. When a session is active, next is disconnect.ps1 followed by
 # "# only if this run started the session": a session this run did not start belongs to someone else.
-# Exit: 0 an answer (connected or not) - 1 the daemon cannot be read (daemon-unavailable) - 3 usage.
+# Exit: 0 an answer (connected or not) - 1 the daemon cannot be read (daemon-unavailable), or a session is active but
+# this box's traffic does not go through it (tunnel-failed) - 3 usage.
 $ScriptFile = $PSCommandPath; $ScriptArgs = $args; $STEP = 'status'
 . (Join-Path $PSScriptRoot 'lib.ps1')
 Invoke-Direct {
@@ -34,6 +35,7 @@ Invoke-Direct {
   $proxy = "$($s.proxy_endpoint)$($s.proxyEndpoint)"
   # a proxy session: the exit IP is what goes through the proxy, read whatever the direct read gave
   $ip = if ($proxy) { Get-PublicIp 10 $proxy } else { Get-PublicIp 10 }
+  Assert-SessionTunnel $s $ip $proxy
   function Jv($v) { if ($v -and "$v" -ne 'unknown') { return "$v" } return $null }
   Out-Line ([ordered]@{ ok = $true; step = 'status'; connected = $true; session = (Jv $s.id); node = (Jv $s.node); protocol = (Jv $s.service)
       channel = (Jv $s.channel); exitIp = (Jv $ip); next = ((Get-Carry (D disconnect)) + '  # only if this run started the session')

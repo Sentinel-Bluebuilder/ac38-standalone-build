@@ -715,25 +715,47 @@ function Get-PublicRoute {
   } catch { Write-Note "route to 1.1.1.1: $(Get-Squash $_.Exception.Message 200)" }
   return $null
 }
-# Read-Exit <before> <socks> <node IP> <normal interface indexes>: the exit IP after a session starts, and whether it
-# proves the tunnel. A changed IP alone proves nothing: on a network with several public IPs it changes without a tunnel.
-# Returns @{ ip; state; route }, state: node (the node's address) | proxy (read through the session's proxy) | tunnel
-# (another address, and public traffic leaves by another interface) | normal | unread (the route) | same (no new address).
-# Up to 3 reads, 5 s apart, while the state proves no tunnel: one may need a few more seconds, or a read is throttled
+# Test-Tunnel <exit IP> <socks> <node IP> <normal interface indexes>: does this box's traffic go through the session?
+# A changed public IP alone proves nothing: on a network with several public IPs it changes without a tunnel.
+# Returns @{ state; route; why }, state: proxy (read through the session's proxy) | node (the node's own address) |
+# tunnel (public traffic leaves by another interface than the normal ones): proof; normal | unread (the route): none, why says it
+function Test-Tunnel([string]$ip, [string]$socks, [string]$nodeIp, [int[]]$normal) {
+  if ($socks) { return @{ state = 'proxy' } }
+  if ($nodeIp -and $ip -eq $nodeIp) { return @{ state = 'node' } }
+  $r = Get-PublicRoute
+  if (-not $r -or -not $normal.Count) { return @{ state = 'unread'; why = 'the route to 1.1.1.1 cannot be read; it is not proven that traffic goes through the node' } }
+  if ($normal -contains $r.index) { return @{ state = 'normal'; route = $r; why = "traffic still leaves by the normal interface $($r.name); it is not going through the node" } }
+  return @{ state = 'tunnel'; route = $r }
+}
+# Test-SystemWide <normal interface indexes>: does the whole device use the session (public traffic leaves by another
+# interface)? Read, not guessed from the protocol: on Windows V2Ray and Xray make a tunnel adapter too, next to their
+# SOCKS port. $false when the route cannot be read
+function Test-SystemWide([int[]]$normal) {
+  $r = Get-PublicRoute
+  return [bool]($r -and $normal.Count -and $normal -notcontains $r.index)
+}
+# Assert-SessionTunnel <session> <public IP> <socks>: the daemon's "active" is not yet a tunnel; never say connected when
+# traffic leaves by the normal interface. The node IP is the first route the last connect of this instance saved
+function Assert-SessionTunnel($s, [string]$ip, [string]$socks) {
+  $nodeIp = if (Test-Path -LiteralPath $ROUTES) { [string](@([System.IO.File]::ReadAllLines($ROUTES)) | Select-Object -First 1) } else { '' }
+  $gw = Get-DefaultRoute
+  $t = Test-Tunnel $ip $socks $nodeIp $(if ($gw) { @([int]$gw.ifIndex) } else { @() })
+  if (-not $t.why) { return }
+  Fail $E_OTHER tunnel-failed "session $($s.id) is active (public IP $ip), but $($t.why)" ((D disconnect) + '  # only if this run started the session') open `
+    "A deposit is open for session $($s.id). If this run started it: $(D disconnect), then $(D refund '--yes') closes it. One it did not start belongs to someone else: leave it."
+}
+# Read-Exit <before> <socks> <node IP> <normal interface indexes>: the exit IP after a session starts, checked with
+# Test-Tunnel: @{ ip; state; route; why }, state also same (no new address). Up to 3 reads, 5 s apart, while nothing
+# proves the tunnel: it may need a few more seconds, or a read is throttled
 function Read-Exit([string]$before, [string]$socks, [string]$nodeIp, [int[]]$normal) {
   for ($n = 1; $n -le 3; $n++) {
-    $ip = Get-PublicIp 10 $socks; $route = $null
-    if ($ip -eq 'unknown' -or $ip -eq $before) { $state = 'same' }
-    elseif ($socks) { $state = 'proxy' }
-    elseif ($ip -eq $nodeIp) { $state = 'node' }
-    else {
-      $route = Get-PublicRoute
-      $state = if (-not $route) { 'unread' } elseif ($normal -contains $route.index) { 'normal' } else { 'tunnel' }
-    }
-    if ($state -in 'node', 'proxy', 'tunnel') { break }
-    if ($n -lt 3) { Write-Note "exit IP read $n of 3: $ip (before: $before$(if ($state -ne 'same') { "; route: $state" })); reading again in 5 s"; Start-Sleep -Seconds 5 }
+    $ip = Get-PublicIp 10 $socks
+    $t = if ($ip -eq 'unknown' -or $ip -eq $before) { @{ state = 'same' } } else { Test-Tunnel $ip $socks $nodeIp $normal }
+    if ($t.state -in 'node', 'proxy', 'tunnel') { break }
+    if ($n -lt 3) { Write-Note "exit IP read $n of 3: $ip (before: $before)$(if ($t.why) { ", but $($t.why)" }); reading again in 5 s"; Start-Sleep -Seconds 5 }
   }
-  return @{ ip = $ip; state = $state; route = $route }
+  $t.ip = $ip
+  return $t
 }
 # Invoke-SolRpc <json>: one JSON-RPC call to NODE_RPC, the parsed reply or $null (the caller codes the failure)
 function Invoke-SolRpc([string]$body) {

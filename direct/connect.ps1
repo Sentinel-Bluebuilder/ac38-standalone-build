@@ -17,7 +17,8 @@
 #      go via the normal gateway (route add <ip> mask 255.255.255.255 <gateway>), so the tunnel never cuts them
 #   4. client start: reuses your open channel to that node, else opens a new one with ESCROW (default the node
 #      price x UNITS, UNITS=1 GB). Always passed: the config default is 1000 tDVPN
-#   5. checks the exit IP (through the session's SOCKS port when the protocol is a proxy) and prints
+#   5. checks the exit IP (through the session's SOCKS port when it has one) and whether the whole device uses the
+#      session (systemWide: V2Ray and Xray too make a tunnel adapter on Windows), and prints
 #      {"ok","exitIp","protocol","next",...}
 $ScriptFile = $PSCommandPath; $ScriptArgs = $args; $STEP = 'connect'
 . (Join-Path $PSScriptRoot 'lib.ps1')
@@ -55,8 +56,10 @@ Invoke-Direct {
   if ($sj) {   # already connected: nothing to do, nothing signed (ok, not a failure)
     $proxy = "$($sj.proxy_endpoint)$($sj.proxyEndpoint)"
     $exitIp = Get-PublicIp 10 $proxy
+    Assert-SessionTunnel $sj $exitIp $proxy
+    $gw = Get-DefaultRoute
     Out-Summary connect (D disconnect) ([ordered]@{ alreadyConnected = $true; note = "session $($sj.id) was already active; nothing was signed"
-        exitIp = $exitIp; beforeIp = ''; nodeIp = ''; node = [string]$sj.node; session = [string]$sj.id; channel = [string]$sj.channel; protocol = [string]$sj.service })
+        systemWide = (Test-SystemWide $(if ($gw) { @([int]$gw.ifIndex) } else { @() })); exitIp = $exitIp; beforeIp = ''; nodeIp = ''; node = [string]$sj.node; session = [string]$sj.id; channel = [string]$sj.channel; protocol = [string]$sj.service })
     exit 0
   }
 
@@ -261,21 +264,19 @@ Invoke-Direct {
   }
   if (-not $run) { Write-Note "warning: the daemon did not name the session's protocol; reporting the one asked for, $PROTOCOL"; $run = $PROTOCOL }
 
-  # --- 5. exit IP (proxy protocols: through the session's SOCKS port) ---
+  # --- 5. exit IP (V2Ray, Xray: through the session's SOCKS port, which proves the session; systemWide then says whether
+  # the rest of this box's traffic goes through it too) ---
   Start-Sleep -Seconds 3
-  if ($proxy) { Write-Note "the session is a SOCKS proxy at $proxy; every exit IP read goes through it" }
+  if ($proxy) { Write-Note "the session has a SOCKS proxy at $proxy; every exit IP read goes through it" }
   $exit = Read-Exit $beforeIp $proxy $nodeIp $normalIf   # up to 3 reads, 5 s apart
   $exitIp = $exit.ip
   if ($exit.state -notin 'node', 'proxy', 'tunnel') {
-    $why = switch ($exit.state) {
-      'normal' { "exit IP changed from $beforeIp to $exitIp, but traffic still leaves by the normal interface $($exit.route.name); it is not going through the node ($PROTOCOL)" }
-      'unread' { "exit IP changed from $beforeIp to $exitIp, but the route to 1.1.1.1 cannot be read; it is not proven that traffic goes through the node ($PROTOCOL)" }
-      default { "exit IP is $exitIp (before: $beforeIp); traffic is not going through the node ($PROTOCOL$(if ($proxy) { ", proxy $proxy" }))" }
-    }
+    $why = if ($exit.why) { "exit IP changed from $beforeIp to $exitIp, but $($exit.why) ($run)" }
+    else { "exit IP is $exitIp (before: $beforeIp); traffic is not going through the node ($PROTOCOL$(if ($proxy) { ", proxy $proxy" }))" }
     Fail $E_OTHER tunnel-failed $why `
       (Then (D disconnect) (D refund)) open "A deposit is open in channel $channel`: $(D disconnect), then $(D refund '--yes') closes it."
   }
-  $extra = [ordered]@{ exitIp = $exitIp; beforeIp = $beforeIp; nodeIp = $nodeIp; node = $node; session = $session; channel = $channel; protocol = $run }
+  $extra = [ordered]@{ systemWide = (Test-SystemWide $normalIf); exitIp = $exitIp; beforeIp = $beforeIp; nodeIp = $nodeIp; node = $node; session = $session; channel = $channel; protocol = $run }
   if ($proxy) { $extra['proxy'] = $proxy }
   if ($exit.state -eq 'tunnel') { $extra['note'] = "exit IP $exitIp is not the node's listed address $nodeIp; traffic leaves by interface $($exit.route.name)" }
   Out-Summary connect (D disconnect) $extra
