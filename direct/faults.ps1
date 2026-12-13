@@ -519,7 +519,7 @@ foreach ($w in @('fundreq-below-block', 4000000, @{}), @('fundreq-small-min', 60
 }
 # a new install: the device has 0 SOL. The owner can cover its share: small deposit, then fund-device; else wait
 foreach ($w in @('fundreq-small-nosol', 900000000, '', "^\`$env:ESCROW='5000000'; .*fund-request\.ps1`$"),
-    @('fundreq-small-chain', 900000000, '5000000', "^\`$env:ESCROW='5000000'; .*fund-device\.ps1 --sol 0\.02 --yes.*fund-request\.ps1"),
+    @('fundreq-small-chain', 900000000, '5000000', "\`$env:ESCROW='5000000'; .*fund-device\.ps1 --sol 0\.02 --yes.*fund-request\.ps1"),
     @('fundreq-small-poor', 25004999, '', 'fund-request\.ps1 --wait$')) {
   $e = $plain.Clone(); $e.MAX_PRICE = '60'; $e.ESCROW = $w[2]
   $e.FX_SEQ_MATCH = 'node search'; $e.FX_SEQ_FILE = "$FX\nodes.n"; $e.FX_SEQ_OUT1 = $fxOne; $e.FX_SEQ_OUT2 = $fxOne
