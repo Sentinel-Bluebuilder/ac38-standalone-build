@@ -8,10 +8,13 @@ on:
       tag:
         description: 'release tag of this repo to test'
         default: 'direct-v2-test2'
+      repo:
+        description: 'public repo that holds the release (empty = this repo)'
+        default: ''
 permissions:
   contents: read
 env:
-  REL: https://github.com/${{ github.repository }}/releases/download/${{ inputs.tag }}
+  REL: https://github.com/${{ inputs.repo || github.repository }}/releases/download/${{ inputs.tag }}
 jobs:
   unix:
     strategy:
