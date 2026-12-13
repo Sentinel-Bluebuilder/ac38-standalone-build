@@ -10,6 +10,9 @@ on:
       tools_run_id:
         description: 'macos-tools run whose tools artifact goes into the macOS bundle'
         default: '48815784786'
+      final_url:
+        description: 'empty = test prerelease here. A release URL = build the files for that release and keep them as an artifact; publishes nothing'
+        default: ''
 permissions:
   contents: write
   actions: read
@@ -20,6 +23,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       TAG: ${{ inputs.tag }}
+      FINAL_URL: ${{ inputs.final_url }}
       SRC: https://github.com/${{ github.repository }}/releases/download/bundles-dev
       LINUX_SHA: d87df8b3d6e1073407b768fb53ac50b8f0ae150f2dd51b47840c8e00177648cb
       WINDOWS_SHA: 9d9ab15b0d93c6a4cabf5ccaf45e7d418dd3e424eae1fa27b1cd2457e5aacbdf
@@ -37,7 +41,11 @@ jobs:
       - name: inputs, each checked against its pinned SHA-256
         run: |
           set -euo pipefail
-          case "$TAG" in direct-v2-test[0-9]*) ;; *) echo "tag must be direct-v2-test<N>"; exit 2 ;; esac
+          case "$FINAL_URL" in
+            '') case "$TAG" in direct-v2-test[0-9]*) ;; *) echo "tag must be direct-v2-test<N>"; exit 2 ;; esac ;;
+            https://github.com/Sentinel-Bluebuilder/agentic-privacy-solana-devnet/releases/download/direct-v2) ;;
+            *) echo "final_url is not the direct-v2 release URL"; exit 2 ;;
+          esac
           cd "$RUNNER_TEMP"
           curl -fsSL --retry 3 -O "$SRC/standalone-linux-amd64.tar.gz"
           curl -fsSL --retry 3 -O "$SRC/standalone-windows-amd64.zip"
@@ -51,14 +59,23 @@ jobs:
       - name: build twice, the two must be identical
         run: |
           set -euo pipefail
-          export RELEASE_URL="https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG"
+          export RELEASE_URL="${FINAL_URL:-https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG}"
           export LINUX="$RUNNER_TEMP/standalone-linux-amd64.tar.gz" WINDOWS="$RUNNER_TEMP/standalone-windows-amd64.zip" DARWIN="$RUNNER_TEMP/standalone-darwin-arm64.tar.gz" SOURCES="$RUNNER_TEMP/gpl-sources.tar.gz"
           bash direct/release.sh "$RUNNER_TEMP/out"; bash direct/release.sh "$RUNNER_TEMP/out2" > /dev/null
           diff -r "$RUNNER_TEMP/out" "$RUNNER_TEMP/out2" && echo 'two builds: identical'
           tar -tzf "$RUNNER_TEMP/out/agentic-privacy-direct.tar.gz"
       - name: MCP server unit tests
         run: node --version && node --test mcp/server.test.js
+      - name: keep the final files (nothing is published)
+        if: inputs.final_url != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: direct-v2-final
+          path: ${{ runner.temp }}/out
+          if-no-files-found: error
+          retention-days: 7
       - name: publish the prerelease
+        if: inputs.final_url == ''
         run: |
           set -euo pipefail
           gh release create "$TAG" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "$TAG" \

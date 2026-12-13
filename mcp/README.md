@@ -16,9 +16,9 @@ Add to the client: `{"mcpServers":{"agentic-privacy":{"command":"node","args":["
 First three calls: `vpn_agent_status` → `vpn_up {"protocol":"wireguard","basis":"per_gb","max_price":"0.01","yes":true}` → `vpn_down {"yes":true}`.
 
 **Status:**
-- **Unit tests** (`node --test mcp/server.test.js`), 2026-11-21, Linux, Node 22: 37 pass, 0 fail with the app
-  source (`DVPN_SRC=<devnet-dvpn checkout> DVPN_REQUIRE_SRC=1`). Without it: 36 pass and 1 skip (the copy
-  check, section 4).
+- **Unit tests** (`node --test mcp/server.test.js`), 2026-12-13, Linux, Node 22: 51 pass, 0 fail, 1 skip. The skipped
+  one compares the tool table with the app's source (section 4) and needs `DVPN_SRC=<devnet-dvpn checkout>`.
+- **Standalone scripts:** paid sessions on Linux and Windows, 2026-12-12 (["Without the app"](#without-the-app-the-standalone-scripts-direct-backend)).
 - **Last live check:** 2026-11-15, against the installed v0.3.0-rc2 (`node mcp/live-check.mjs`: a
   real server, the real CLI and real devnet; it spends nothing). These passed: `initialize`,
   `tools/list` (9 tools), `vpn_status`, `vpn_wallet` and `vpn_nodes`.
@@ -306,7 +306,11 @@ arguments. The script's last JSON line and its exit code come back unchanged, as
 - A paid session on Windows (windows-2022, administrator; run 48991658998, scripts b55237f): `vpn_up`, `vpn_agent_status`
   and `vpn_down` over stdio, WireGuard, exit IP = node IP. `vpn_down` started the refund; `close-all.ps1` finished it.
 
-Still to come: the same paid session on Linux and macOS.
+- A paid session on Linux (Ubuntu 24.04, 2026-12-12): `vpn_up`, `vpn_status` and `vpn_down`, exit IP = node IP. The refund
+  half of `vpn_down` met a busy public RPC (`rpc-busy`), and `refund.sh --yes` finished it. Table:
+  [`docs/PROOF.md`](../docs/PROOF.md), "Standalone path".
+
+Not run: a paid MCP session on macOS.
 
 Which backend answers, checked in this order on every call:
 

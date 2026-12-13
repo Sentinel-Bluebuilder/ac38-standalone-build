@@ -88,7 +88,7 @@ Invoke-Direct {
   }
   # who gets what back, and the fees: rent as each closing account holds it now, else today's rent (Read-Rent)
   Read-Rent
-  $script:RENT_HELD = 'refunds: the lamports each closing account holds now (getBalance), else the amount above'
+  $script:RENT_HELD = 'refunds: the lamports each closing account holds now, else the amount above'
   Add-FeeTx $toStart.Count; Add-FeeTx $toClose.Count   # one start-close-channel / close-channel each, signed by the owner
   if ($toClose.Count) {
     Add-Payee refund $owner $escrowClose 0 unspent-part program

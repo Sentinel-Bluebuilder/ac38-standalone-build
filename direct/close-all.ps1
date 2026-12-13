@@ -72,7 +72,7 @@ Invoke-Direct {
     $ob = Get-Bal $owner; $db = Get-Bal $device
     $od = [long]$ob.dvpn_base_units; $ol = [long]$ob.lamports; $dl = [long]$db.lamports
     $rw = if ($rp -and $rp.what) { [string]$rp.what } elseif ($rp -and $rp.next) { [string]$rp.next } else { 'nothing' }
-    if ($rp -and $rp.payees) { foreach ($p in @($rp.payees)) { [void]$PAYEES.Add([ordered]@{ role = $p.role; to = $p.to; payer = $p.payer; baseUnits = [long]$p.baseUnits; tdvpn = [string]$p.tdvpn; lamports = [long]$p.lamports; comesBack = $p.comesBack }) } }
+    if ($rp -and $rp.payees) { $script:RENT_HELD = 'refunds: the lamports each closing account holds now, else the amount above'; foreach ($p in @($rp.payees)) { [void]$PAYEES.Add([ordered]@{ role = $p.role; to = $p.to; payer = $p.payer; baseUnits = [long]$p.baseUnits; tdvpn = [string]$p.tdvpn; lamports = [long]$p.lamports; comesBack = $p.comesBack }) } }
     if ($rp -and $rp.feeLamports) { Add-FeeTx ([int]([long]$rp.feeLamports / 5000)) }
     $tas = @(Get-TokenAccounts $owner)
     if ($tas.Count) {   # every token account: transferChecked + closeAccount, its tDVPN and its rent

@@ -490,6 +490,7 @@ function Add-FeeTx([int]$n) { $script:FEE_TX += $n }
 # Confirm <what> <command to repeat>: the preview line (exit 2) with what, payees, fee and rent
 function Confirm([string]$what, [string]$again) {
   if ($YES) { return }
+  Read-Rent   # no-op when the script has read it; else rentSource would say the network did not answer, unasked
   $o = [ordered]@{ ok = $false; needsConfirm = $true; step = $STEP; what = $what; payees = @($PAYEES); feeLamports = [long]($FEE_TX * 5000)
     feeSource = "fixed: 5000 lamports per signature, $FEE_TX transaction(s) with one signature each$(if ($FEE_NOTE) { "; $FEE_NOTE" })"
     rentLamports = $RENT; rentSource = (Get-RentSource) }
