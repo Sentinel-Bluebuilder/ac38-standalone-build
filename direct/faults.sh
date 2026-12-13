@@ -178,11 +178,16 @@ for a in "$@"; do
                        echo '{"error":{"code":-32002,"message":"faults shim: send blocked"}}'; exit 0 ;;
     *getTokenAccountsByOwner*) [ -n "${FX_CURL_TACCTS:-}" ] && { printf '%s\n' "$FX_CURL_TACCTS"; exit 0; } ;;
     *getSignatureStatuses*) [ -n "${FX_CURL_STATUS:-}" ] && { printf '%s\n' "$FX_CURL_STATUS"; exit 0; } ;;
+    *getMinimumBalanceForRentExemption*) [ -n "${FX_CURL_RENT:-}" ] && { printf '%s\n' "$FX_CURL_RENT"; exit 0; } ;;
+    *getMultipleAccounts*) [ -n "${FX_CURL_ACCTS:-}" ] && { printf '%s\n' "$FX_CURL_ACCTS"; exit 0; } ;;
     *api.ipify.org*|*ifconfig.me*) [ -n "${FX_IPIFY:-}" ] && { printf '%s\n' "$FX_IPIFY"; exit 0; } ;;   # both IP echoes: an error page, not an IP
   esac
 done
 exec /usr/bin/curl "$@"
 EOF
+# the rent read every preview makes (S32): fixed answers, so the cases below do not depend on the network's numbers
+RENT_G=847175; RENT_C=1099525; RENT_U=630875
+export FX_CURL_RENT="[{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":$RENT_C},{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":$RENT_G},{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":$RENT_U}]"
 REAL_PS=$(command -v ps)
 cat > "$FX/bin/ps" <<EOF
 #!/bin/sh
@@ -608,7 +613,7 @@ PDA=$("$REAL_DVPN" channel search --owner "$("$REAL_DVPN" key show owner | jq -r
 ok_case market-preview   2 'market: ' sh direct/connect.sh
 # the auto-pick either opens a new channel (deposit + channel rent) or spends from an open one to that node
 # (no deposit, no rent): both are right; which one depends on what the wallet already holds
-pv  payees-connect   'if (.what | test("spend from open channel")) then (.payees == [] and .rentLamports == 0) else (.payees | any(.role == "deposit" and .payer == "owner" and .baseUnits > 0 and .comesBack == "unspent-part")) and (.payees | any(.role == "rent" and .payer == "device" and .lamports == 2169160)) and .feeLamports >= 5000 and .rentLamports >= 2169160 end'     sh direct/connect.sh
+pv  payees-connect   'if (.what | test("spend from open channel")) then (.payees == [] and .rentLamports == 0) else (.payees | any(.role == "deposit" and .payer == "owner" and .baseUnits > 0 and .comesBack == "unspent-part")) and (.payees | any(.role == "rent" and .payer == "device" and .lamports == '"$RENT_C"')) and .feeLamports >= 5000 and .rentLamports >= '"$RENT_C"' end'     sh direct/connect.sh
 # the grant landed but the approval did not (S13): connect reads both, and signs the one that is missing
 dg() { # dg <case> <jq test> <delegate> <delegated amount>
   pv "$1" "$2" NODE="$NODE_OK" MAX_PRICE=500 FX_MATCH='grant show' FX_OUT='{"value":{"allowance":900000000000}}' FX_MATCH2='channel search' FX_OUT2='[]' \
@@ -647,18 +652,26 @@ pv  ssh-listener-only    '.what | contains("WARNING") | not' SSH_CONNECTION= SSH
 pv  ssh-known-client     '.what | contains("WARNING") | not' SSH_CONNECTION='203.0.113.7 5000 203.0.113.2 22' FX_PS='sshd: someone@pts/0' sh direct/connect.sh
 pv  ssh-ipv6-client      '.what | contains("uses IPv6")' SSH_CONNECTION='2001:db8::9 5000 2001:db8::1 22' sh direct/connect.sh
 fx  ssh-ipv6-start       unknown      SSH_CONNECTION='2001:db8::9 5000 2001:db8::1 22' FX_START_ERR='error: something nobody has seen' sh direct/connect.sh --yes
+# S32: the preview's rent is what the network asks now; when the read fails, the older (higher) amounts, said so
+pv  rent-read            '(.rentSource | startswith("read from the network now: grant '"$RENT_G"', channel '"$RENT_C"', user account '"$RENT_U"' lamports")) and (.payees | any(.role == "rent" and .lamports == '"$RENT_C"'))' ESCROW=5000000 FX_MATCH='grant search' FX_OUT='[]' sh direct/connect.sh
+pv  rent-fallback        '(.rentSource | startswith("measured on devnet 2026-11-20 (the network did not answer): grant 1671320, channel 2169160")) and (.payees | any(.role == "rent" and .lamports == 2169160))' ESCROW=5000000 FX_CURL_RENT='{"error":{"code":429,"message":"Too Many Requests"}}' FX_MATCH='grant search' FX_OUT='[]' sh direct/connect.sh
+pv  rent-user-back       '(.payees | map(select(.role == "rent" and (.to | startswith("new user account")))) | all(.comesBack == "yes"))' ESCROW=5000000 FX_MATCH='grant search' FX_OUT='[]' FX_MATCH2='user search' FX_OUT2='[]' sh direct/connect.sh
 pv  cap-room-one       '.what | contains("6 tDVPN = room for 1 deposit of 5 tDVPN")' ESCROW=5000000 ALLOWANCE=6000000 FX_MATCH='grant search' FX_OUT='[]' sh direct/connect.sh
 pv  cap-room-default   '.what | contains("tDVPN = 10 deposits at this price")' ESCROW=5000000 FX_MATCH='grant search' FX_OUT='[]' sh direct/connect.sh
-pv  grant-cap-default '(.payees | map(select(.role == "deposit"))[0].baseUnits) as $e | (if $e == null then (.what | test("open grant cap [0-9]+ \\+ delegate [0-9]+ base units")) else (.what | contains("open grant cap \($e * 10) + delegate \($e * 10) base units")) end) and (.payees | any(.role == "rent" and .lamports == 1671320))' \
+pv  grant-cap-default '(.payees | map(select(.role == "deposit"))[0].baseUnits) as $e | (if $e == null then (.what | test("open grant cap [0-9]+ \\+ delegate [0-9]+ base units")) else (.what | contains("open grant cap \($e * 10) + delegate \($e * 10) base units")) end) and (.payees | any(.role == "rent" and .lamports == '"$RENT_G"'))' \
     FX_MATCH='grant search' FX_OUT='[]' sh direct/connect.sh
 pv  payees-fund-dev  '.payees == [.payees[0]] and .payees[0].role == "transfer" and .payees[0].payer == "owner" and .payees[0].lamports == 1000000 and .feeLamports == 5000 and .rentLamports == 0'     sh direct/fund-device.sh --sol 0.001
 CH_OPEN="2$(printf "%042d" 0 | tr 0 1)"; CH_DUE="3$(printf "%042d" 0 | tr 0 1)"   # synthetic channels, built at run time
 FX_REFUND_CH="[{\"address\":\"$CH_OPEN\",\"value\":{\"status\":0,\"escrow\":2000,\"redeemed\":0,\"close_started_at\":0}},{\"address\":\"$CH_DUE\",\"value\":{\"status\":1,\"escrow\":1000000,\"redeemed\":12,\"close_started_at\":1}}]"
-pv  payees-refund    '(.payees | any(.role == "refund" and .payer == "program" and .baseUnits == 999988)) and (.payees | any(.role == "refund" and .lamports == 2169160)) and .feeLamports >= 15000 and .rentLamports == 0'     FX_MATCH='channel search' FX_OUT="$FX_REFUND_CH" sh direct/refund.sh
+pv  payees-refund    '(.payees | any(.role == "refund" and .payer == "program" and .baseUnits == 999988)) and (.payees | any(.role == "refund" and .lamports == '"$RENT_C"')) and .feeLamports >= 15000 and .rentLamports == 0'     FX_MATCH='channel search' FX_OUT="$FX_REFUND_CH" sh direct/refund.sh
+# S32: a closing channel that holds an older, higher rent: the refund lists what it holds, not today's rent
+pv  refund-held-rent     '(.payees | any(.role == "refund" and .lamports == 2169160)) and (.rentSource | endswith("refunds: the lamports each closing account holds now, else the amount above"))' FX_CURL_ACCTS='{"jsonrpc":"2.0","id":1,"result":{"value":[{"lamports":2169160}]}}' FX_MATCH='channel search' FX_OUT="$FX_REFUND_CH" sh direct/refund.sh
+# ... and the user account that the last withdraw closes: its rent back to the device
+pv  refund-user-rent     '.payees | any(.role == "refund" and .lamports == '"$RENT_U"' and .comesBack == "yes")' FX_CURL_ACCTS='{"jsonrpc":"2.0","id":1,"result":{"value":[null]}}' FX_MATCH='channel search' FX_OUT="[{\"address\":\"$CH_DUE\",\"value\":{\"status\":1,\"escrow\":1000000,\"redeemed\":12,\"close_started_at\":1}}]" FX_MATCH2='user search' FX_OUT2='[{"address":"FaultsUserAccount1111111111111111111111111","value":{"balance":0}}]' sh direct/refund.sh
 # getting money back keeps working when the config names another owner
 pv  refund-config-other  '.payees | any(.role == "refund")' FX_SUDO_MATCH=config.toml FX_SUDO_OUT="owner = '$NO_TA'" FX_MATCH='channel search' FX_OUT="$FX_REFUND_CH" sh direct/refund.sh
 # --revoke closes every grant of the owner, a replaced device's too, and names each one (no channels here, so nothing waits)
-pv  revoke-all-grants '(.what | contains("close grant FaultsGrantA (another device: FaultsOldDevice") and contains("close grant FaultsGrantB")) and (.payees | any(.role == "refund" and .lamports == 2 * 1671320)) and .feeLamports >= 15000' \
+pv  revoke-all-grants '(.what | contains("close grant FaultsGrantA (another device: FaultsOldDevice") and contains("close grant FaultsGrantB")) and (.payees | any(.role == "refund" and .lamports == 2 * '"$RENT_G"')) and .feeLamports >= 15000' \
     FX_MATCH='grant search' FX_OUT='[{"address":"FaultsGrantA","value":{"grantee":"FaultsOldDevice"}},{"address":"FaultsGrantB","value":{"grantee":"FaultsDevice"}}]' \
     FX_MATCH2='channel search' FX_OUT2='[]' sh direct/refund.sh --revoke
 pv  payees-close-all '(.payees | map(select(.role == "transfer" and .to == $h)) | length) >= 1 and .feeLamports >= 5000'     sh direct/close-all.sh --to "$HOLDER"

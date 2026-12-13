@@ -39,7 +39,8 @@ TO_CLOSE=$(echo "$CHANNELS" | jq -r --argjson now "$NOW" --argjson g "$GRACE" '.
 WAITING=$(echo "$CHANNELS" | jq -r --argjson now "$NOW" --argjson g "$GRACE" '[.[] | select(.value.status == 1 and (.value.close_started_at + $g) > $now) | .value.close_started_at + $g] | min // 0')   # the EARLIEST still waiting
 ESCROW_START=$(echo "$CHANNELS" | jq '[.[] | select(.value.status == 0) | .value.escrow - .value.redeemed] | add // 0')
 ESCROW_CLOSE=$(echo "$CHANNELS" | jq --argjson now "$NOW" --argjson g "$GRACE" '[.[] | select(.value.status == 1 and (.value.close_started_at + $g) <= $now) | .value.escrow - .value.redeemed] | add // 0')
-BAL=$(try none sentinel-dvpn user search --owner "$OWNER" | jq -r '.[0].value.balance // 0')
+USERJ=$(try none sentinel-dvpn user search --owner "$OWNER")
+BAL=$(printf '%s' "$USERJ" | jq -r '.[0].value.balance // 0'); USER_ACCT=$(printf '%s' "$USERJ" | jq -r '.[0].address // empty')
 # every grant the owner gave, not only this device's: an old device's grant would keep its permission and its rent.
 # One line per grant: "<grant> <device it was given to>"
 GRANTS=""
@@ -86,16 +87,22 @@ if [ -z "$WHAT" ]; then
   fi
   exit 0
 fi
-# who gets what back, and the fees (S6)
+# who gets what back, and the fees (S6): the rent the accounts really hold (an old one holds an older, higher rent)
+[ "$YES" = 1 ] || { rent_now; RENT_SRC_MORE="; refunds: the lamports each closing account holds now, else the amount above"; }
 NS=$(printf '%s\n' $TO_START | grep -c . || true); NC=$(printf '%s\n' $TO_CLOSE | grep -c . || true)
 fee_tx "$NS"; fee_tx "$NC"   # one start-close-channel / close-channel each, signed by the owner
 [ "$NC" -gt 0 ] && payee refund "$OWNER" "$ESCROW_CLOSE" 0 unspent-part program \
-  && payee refund "$DEVICE" 0 $((NC * RENT_CHANNEL)) yes program
+  && payee refund "$DEVICE" 0 "$( [ "$YES" = 1 ] && echo $((NC * RENT_CHANNEL)) || acct_lamports "$RENT_CHANNEL" $TO_CLOSE)" yes program
 { [ "$BAL" -gt 0 ] || [ "$NC" -gt 0 ]; } && fee_tx 1   # withdraw-user-balance
 [ "$BAL" -gt 0 ] && payee refund "$OWNER" "$BAL" 0 yes program
+# the withdraw that leaves no channel behind closes the user account: its rent goes back to the device
+if { [ "$BAL" -gt 0 ] || [ "$NC" -gt 0 ]; } && [ -z "$TO_START" ] && [ "$WAITING" = 0 ] && [ -n "$USER_ACCT" ]; then
+  payee refund "$DEVICE" 0 "$( [ "$YES" = 1 ] && echo "$RENT_USER" || acct_lamports "$RENT_USER" "$USER_ACCT")" yes program
+fi
 if [ "$REVOKE" = 1 ] && [ "$WAIT_UNTIL" = 0 ]; then
   fee_tx $((NG + 1))   # one grant close-grant each + wallet revoke-delegate
-  [ "$NG" = 0 ] || payee refund "$OWNER" 0 $((NG * RENT_GRANT)) yes program
+  # shellcheck disable=SC2086
+  [ "$NG" = 0 ] || payee refund "$OWNER" 0 "$( [ "$YES" = 1 ] && echo $((NG * RENT_GRANT)) || acct_lamports "$RENT_GRANT" $GRANT_IDS)" yes program
 fi
 [ "$NS" -gt 0 ] && FEE_NOTE="starting a close returns nothing yet: up to $ESCROW_START base units come back on the run after the 2 h wait"
 confirm "$WHAT" "$SELF"

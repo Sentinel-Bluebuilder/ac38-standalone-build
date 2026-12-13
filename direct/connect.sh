@@ -163,13 +163,14 @@ esac
 case $PROTOCOL in v2ray|xray) SSH_WARN="" ;; esac   # a local proxy: the default route stays
 [ -z "$SSH_WARN" ] || echo "warning: $SSH_WARN" >&2
 
+rent_now   # the rent: what the network asks now (the preview, and the notes if something fails after a signature)
 WHAT=""
 if [ -n "$APPROVE" ]; then
   WHAT="approve delegate $APPROVE base units ($(tdvpn "$APPROVE") tDVPN = what grant $GRANT has left; the wallet's approval now covers $(tdvpn "$DELEG"), too little for this deposit); "
   fee_tx 1   # wallet approve-delegate, signed by the owner
 fi
 if [ -z "$GRANT" ]; then
-  WHAT="open grant cap $ALLOWANCE + delegate $ALLOWANCE base units ($(tdvpn "$ALLOWANCE") tDVPN = $CAP_ROOM, a running total that closes do not give back; ALLOWANCE=<base units> sets another) (owner pays ~0.0017 SOL rent, back on close-grant); "
+  WHAT="open grant cap $ALLOWANCE + delegate $ALLOWANCE base units ($(tdvpn "$ALLOWANCE") tDVPN = $CAP_ROOM, a running total that closes do not give back; ALLOWANCE=<base units> sets another) (owner pays $(sol "$RENT_GRANT") SOL rent, back on close-grant); "
   payee rent "new grant account (program $PROGRAM_ID)" 0 "$RENT_GRANT" yes owner
   fee_tx 2   # grant open-grant + wallet approve-delegate, both signed by the owner
 fi
@@ -179,11 +180,11 @@ if [ -n "$CHANNEL" ]; then
 else
   # what the deposit buys: UNITS GB by default, less when ESCROW was set below that (e.g. one 100 MB block)
   if [ "$PRICE" -gt 0 ] && [ "$ESCROW" != "$((UNITS * PRICE))" ]; then BUYS="$((ESCROW * 1000 / PRICE)) MB"; else BUYS="$UNITS GB"; fi
-  WHAT="${WHAT}$PROTOCOL: deposit $ESCROW base units ($(tdvpn "$ESCROW") tDVPN = $BUYS) into a new channel to node $NODE ($(tdvpn "$PRICE") tDVPN/GB; device pays ~0.0022 SOL rent, back on close)"
+  WHAT="${WHAT}$PROTOCOL: deposit $ESCROW base units ($(tdvpn "$ESCROW") tDVPN = $BUYS) into a new channel to node $NODE ($(tdvpn "$PRICE") tDVPN/GB; device pays $(sol "$RENT_CHANNEL") SOL rent, back on close)"
   payee deposit "$NODE" "$ESCROW" 0 unspent-part owner
   payee rent "new channel account (program $PROGRAM_ID)" 0 "$RENT_CHANNEL" yes device
   if [ "$(try none sentinel-dvpn user search --owner "$OWNER" | jq 'length')" = 0 ]; then
-    payee rent "new user account (program $PROGRAM_ID)" 0 "$RENT_USER" no device
+    payee rent "new user account (program $PROGRAM_ID)" 0 "$RENT_USER" yes device   # back to the device: the last withdraw with no channel left closes the account
   fi
   [ -z "$OTHER_CH" ] || WHAT="$WHAT; another device's deposit is open on this node (channel $OTHER_CH), this device cannot use it: refund.sh --yes returns it"
   fee_tx 1   # the daemon's channel open, signed and paid by the device
@@ -196,11 +197,11 @@ confirm "$WHAT" "$SELF"
 if [ -z "$GRANT" ]; then
   try none sentinel-dvpn grant open-grant --grantee "$DEVICE" --target "$ANY_TARGET" \
     --permissions "$PERMISSIONS" --never-expires --allowance "$ALLOWANCE" >/dev/null
-  PAID_NOTE="No tDVPN was paid and no deposit is open. This run opened the grant (about 0.0017 SOL rent plus a fee); it stays, and the next connect signs the approval that is missing. close-all.sh returns the rent."
+  PAID_NOTE="No tDVPN was paid and no deposit is open. This run opened the grant ($(sol "$RENT_GRANT") SOL rent plus a fee); it stays, and the next connect signs the approval that is missing. close-all.sh returns the rent."
   try none \
     sentinel-dvpn wallet approve-delegate --amount-base-units "$ALLOWANCE" >/dev/null
   # a daemon failure after this point: no tDVPN moved, but these two transactions cost SOL (not "nothing paid")
-  PAID_NOTE="No tDVPN was paid and no deposit is open. This run signed the grant and the delegate (about 0.0017 SOL rent plus two fees); they stay for the next connect, and close-all.sh returns the rent."
+  PAID_NOTE="No tDVPN was paid and no deposit is open. This run signed the grant and the delegate ($(sol "$RENT_GRANT") SOL rent plus two fees); they stay for the next connect, and close-all.sh returns the rent."
 elif [ -n "$APPROVE" ]; then
   try none sentinel-dvpn wallet approve-delegate --amount-base-units "$APPROVE" >/dev/null
   PAID_NOTE="No tDVPN was paid and no deposit is open. This run signed the approval (one fee, 0.000005 SOL); it stays for the next connect."

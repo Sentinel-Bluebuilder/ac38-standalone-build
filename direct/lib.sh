@@ -474,7 +474,36 @@ parse_args() {
 # payee <role> <to> <tDVPN base units> <lamports> <comes back: yes|no|unspent-part> <payer: owner|device|program>
 #   role: deposit, transfer, rent, refund (money coming back to you)
 # fee_tx <n>: n more transactions this step sends; each has one signature = 5000 lamports
-RENT_GRANT=1671320; RENT_CHANNEL=2169160; RENT_USER=1244600   # measured on devnet 2026-11-20
+# Rent: what the network asks now for a grant (201 bytes), a channel (299) and a user account (117), read by rent_now
+# before a preview. These are the fallback, measured on devnet 2026-11-20: higher than today's, so never too low.
+RENT_GRANT=1671320; RENT_CHANNEL=2169160; RENT_USER=1244600
+RENT_SRC="measured on devnet 2026-11-20"
+# rent_now: one batched getMinimumBalanceForRentExemption read; a failed read keeps the fallback and never fails
+rent_now() {
+  rn_j=$(sol_rpc '[{"jsonrpc":"2.0","id":1,"method":"getMinimumBalanceForRentExemption","params":[201]},{"jsonrpc":"2.0","id":2,"method":"getMinimumBalanceForRentExemption","params":[299]},{"jsonrpc":"2.0","id":3,"method":"getMinimumBalanceForRentExemption","params":[117]}]' 2>/dev/null) || rn_j=""
+  rn_v=$(printf '%s' "$rn_j" | jq -r 'if type == "array" and length == 3 and all(.[]; (.result | type) == "number" and .result > 0)
+    then (sort_by(.id) | map(.result | tostring) | join(" ")) else empty end' 2>/dev/null) || rn_v=""
+  if [ -n "$rn_v" ]; then
+    set -- $rn_v; RENT_GRANT=$1; RENT_CHANNEL=$2; RENT_USER=$3; RENT_SRC="read from the network now"
+  else
+    echo "rent: the network did not answer the rent read; the preview uses the amounts measured on devnet 2026-11-20 (higher than today's)" >&2
+    RENT_SRC="measured on devnet 2026-11-20 (the network did not answer)"
+  fi
+}
+# sol <lamports>: SOL with 9 decimals
+sol() { awk -v l="$1" 'BEGIN { printf "%.9f", l / 1000000000 }'; }
+# acct_lamports <fallback> <address...>: the lamports these accounts hold now (an old account can hold an old rent),
+# summed; an account the read does not return counts as <fallback>. Never fails.
+acct_lamports() {
+  al_f=$1; shift; al_n=$#
+  [ "$al_n" -gt 0 ] || { echo 0; return 0; }
+  al_a=$(printf '"%s",' "$@"); al_a=${al_a%,}
+  al_j=$(sol_rpc "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"getMultipleAccounts\",\"params\":[[$al_a],{\"encoding\":\"base64\",\"dataSlice\":{\"offset\":0,\"length\":0}}]}" 2>/dev/null) || al_j=""
+  al_s=$(printf '%s' "$al_j" | jq -r --argjson f "$al_f" --argjson n "$al_n" \
+    'if (.result.value | type) == "array" and (.result.value | length) == $n then [.result.value[] | if . == null or (.lamports // 0) == 0 then $f else .lamports end] | add else empty end' 2>/dev/null) || al_s=""
+  [ -n "$al_s" ] || { echo "rent: could not read the accounts' own lamports; counting $al_f each" >&2; al_s=$((al_n * al_f)); }
+  echo "$al_s"
+}
 PROGRAM_ID=${PROGRAM_ID:-J52dyXW3a6mkatvrQct3fo6dA9vqUtcsdBt5gGqrTBXs}   # the devnet build id (sentinel-dvpn version)
 PAYEES=""; FEE_TX=0; RENT=0
 payee() {
@@ -492,7 +521,7 @@ confirm() {
   printf '{"ok":false,"needsConfirm":true,"step":"%s","what":"%s","payees":[%s],"feeLamports":%s,"feeSource":"%s","rentLamports":%s,"rentSource":"%s"%s,"next":"%s --yes"}\n' \
     "${STEP:-direct}" "$(jstr "$1")" "$PAYEES" "$((FEE_TX * 5000))" \
     "fixed: 5000 lamports per signature, $FEE_TX transaction(s) with one signature each${FEE_NOTE:+; $FEE_NOTE}" \
-    "$RENT" "measured on devnet 2026-11-20: grant $RENT_GRANT, channel $RENT_CHANNEL, user account $RENT_USER lamports" \
+    "$RENT" "$RENT_SRC: grant $RENT_GRANT, channel $RENT_CHANNEL, user account $RENT_USER lamports${RENT_SRC_MORE:-}" \
     "$cwj" "$(jstr "$(carry "$2")")" >&3
   echo "$E_CONFIRM" > "$FAIL_CODE_FILE"
   exit "$E_CONFIRM"

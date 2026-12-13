@@ -16,7 +16,7 @@
 # The sends are built and signed here, like fund-device.sh: direct/soltx.py (python3 -I, standard library)
 # makes the message, openssl signs it (ed25519), curl sends it to the RPC. No app, no Solana CLI, nothing
 # downloaded. --to must already hold a tDVPN token account (no-token-account otherwise, before any send).
-# Not swept: the device's user account rent (it stays with the user account).
+# The user account's rent is swept too: step 2's last withdraw closes that account and pays its rent to the device.
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 . "$HERE/lib.sh"
@@ -46,7 +46,6 @@ DEVICE=$(device_address)
 [ "$TO" != "$OWNER" ] && [ "$TO" != "$DEVICE" ] || fail "$E_USAGE" usage "--to must be another address, not this box's own key" "sh direct/close-all.sh --help" none
 
 bal() { try none sentinel-dvpn wallet balance --owner "$1" 2>/dev/null; }
-sol() { awk -v l="$1" 'BEGIN { printf "%.9f", l / 1000000000 }'; }
 
 # tacct <owner>: sets TACCTS = one line "<token account> <program> <amount> <decimals> <lamports>" per tDVPN token
 # account it has (a wallet can have several), and TACCT = the first; both empty when it has none. Runs in this shell (not $(…)) so an RPC that does not answer ends the script as
@@ -71,6 +70,8 @@ fi
 # ─── dry run: everything it would do ───
 if [ "$YES" != 1 ]; then
   RP=$(sh "$HERE/refund.sh" --revoke 2>/dev/null | tail -1) || true
+  rent_now   # the rent line of this preview; the refund payees above carry what the accounts really hold
+  RENT_SRC_MORE="; refunds: the lamports each closing account holds now, else the amount above"
   OB=$(bal "$OWNER"); DB=$(bal "$DEVICE")
   OD=$(echo "$OB" | jq -r .dvpn_base_units); OL=$(echo "$OB" | jq -r .lamports); DL=$(echo "$DB" | jq -r .lamports)
   RW=$(printf '%s' "$RP" | jq -r '.what // .next // "nothing"')
