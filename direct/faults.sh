@@ -344,6 +344,7 @@ echo "faults.sh $(date -u +%FT%TZ) on $(hostname -s); node $NODE_OK" | tee "$LOG
 
 # ─── usage ───
 fx  usage-sol            usage        sh direct/fund-device.sh --sol abc
+pv  fund-device-carry  '.next | contains("ESCROW=5000000 ") and contains("PROTOCOL=v2ray ") and contains("fund-device.sh --sol 0.001 --yes")' ESCROW=5000000 PROTOCOL=v2ray sh direct/fund-device.sh --sol 0.001
 fx  usage-cli            usage        FX_MATCH='program params' FX_ERR='error: unknown flag: --bogus' sh direct/refund.sh
 ok_case help             0 ''         sh direct/refund.sh --help
 ok_case help-faults      0 ''         sh direct/faults.sh --help   # prints help; must not run the suite
@@ -443,6 +444,21 @@ nx=$(printf '%s\n' "$out" | tail -1 | jq -r '.next // empty' 2>/dev/null)
 case $nx in *"--allowance 50000000 "*"--amount-base-units 50000000 "*) PASS=$((PASS + 1)); v=PASS ;; *) FAILN=$((FAILN + 1)); v="FAIL: next=$nx" ;; esac
 printf '%-22s the raised cap covers the deposit | %s\n' raise-cap-covers "$v" | tee -a "$LOG"
 fx  fundreq-max-price-bad usage       MAX_PRICE=abc sh direct/fund-request.sh
+# G1: less than a whole deposit but at least the node's first 100 MB: next checks again with that smaller ESCROW
+G1_BLK=$(( (P_OK + 9) / 10 )); G1_MID=$(( G1_BLK + (P_OK - G1_BLK) / 2 ))
+g1() { # g1 <case> <owner tDVPN base units> <next must contain> [VAR=value ...]
+  g1_n=$1; g1_b=$2; g1_w=$3; shift 3
+  fx "$g1_n" not-funded env $UNSET NODE="$NODE_OK" MAX_PRICE=500 FX_MATCH='wallet balance' FX_OUT="{\"dvpn_base_units\":$g1_b,\"lamports\":900000000}" "$@" sh direct/fund-request.sh
+  g1_x=$(printf '%s\n' "$out" | tail -1 | jq -r '.next // empty' 2>/dev/null)
+  case $g1_x in *"$g1_w"*) PASS=$((PASS + 1)); v=PASS ;; *) FAILN=$((FAILN + 1)); v="FAIL: next=$g1_x" ;; esac
+  printf '%-22s next has %s | %s\n' "$g1_n-next" "$g1_w" "$v" | tee -a "$LOG"
+}
+g1  fundreq-small-first  "$G1_MID"   "ESCROW=$G1_BLK "
+case $g1_x in *"NODE=$NODE_OK "*"sh direct/fund-request.sh") PASS=$((PASS + 1)); v=PASS ;; *) FAILN=$((FAILN + 1)); v="FAIL: next=$g1_x" ;; esac
+printf '%-22s keeps NODE, no --wait | %s\n' fundreq-small-first-rest "$v" | tee -a "$LOG"
+g1  fundreq-below-block  "$((G1_BLK - 1))" "--wait"
+g1  fundreq-small-min    "$G1_MID"   "--wait" MIN_DVPN="$P_OK"
+g1  fundreq-small-escrow "$G1_BLK"   "ESCROW=$P_OK " ESCROW="$P_OK"
 fx  fundreq-search-429   rpc-busy     FX_MATCH='node search' FX_ERR="$E429" sh direct/fund-request.sh   # a failed read is never not-funded
 fx  fundreq-balance-down rpc-unavailable FX_MATCH='wallet balance' FX_ERR='error: dial tcp: connection refused' sh direct/fund-request.sh
 fx  unfunded-sol         not-funded   sh direct/fund-device.sh --sol 1 --yes
@@ -631,6 +647,8 @@ pv  ssh-listener-only    '.what | contains("WARNING") | not' SSH_CONNECTION= SSH
 pv  ssh-known-client     '.what | contains("WARNING") | not' SSH_CONNECTION='203.0.113.7 5000 203.0.113.2 22' FX_PS='sshd: someone@pts/0' sh direct/connect.sh
 pv  ssh-ipv6-client      '.what | contains("uses IPv6")' SSH_CONNECTION='2001:db8::9 5000 2001:db8::1 22' sh direct/connect.sh
 fx  ssh-ipv6-start       unknown      SSH_CONNECTION='2001:db8::9 5000 2001:db8::1 22' FX_START_ERR='error: something nobody has seen' sh direct/connect.sh --yes
+pv  cap-room-one       '.what | contains("6 tDVPN = room for 1 deposit of 5 tDVPN")' ESCROW=5000000 ALLOWANCE=6000000 FX_MATCH='grant search' FX_OUT='[]' sh direct/connect.sh
+pv  cap-room-default   '.what | contains("tDVPN = 10 deposits at this price")' ESCROW=5000000 FX_MATCH='grant search' FX_OUT='[]' sh direct/connect.sh
 pv  grant-cap-default '(.payees | map(select(.role == "deposit"))[0].baseUnits) as $e | (if $e == null then (.what | test("open grant cap [0-9]+ \\+ delegate [0-9]+ base units")) else (.what | contains("open grant cap \($e * 10) + delegate \($e * 10) base units")) end) and (.payees | any(.role == "rent" and .lamports == 1671320))' \
     FX_MATCH='grant search' FX_OUT='[]' sh direct/connect.sh
 pv  payees-fund-dev  '.payees == [.payees[0]] and .payees[0].role == "transfer" and .payees[0].payer == "owner" and .payees[0].lamports == 1000000 and .feeLamports == 5000 and .rentLamports == 0'     sh direct/fund-device.sh --sol 0.001
@@ -905,7 +923,9 @@ clm cl-node-text-unclear node-gone          unclear unclear 'opening session: no
 OWNER=$($REAL_DVPN key show owner | jq -r .public_key)
 DEVICE=$(/usr/bin/sudo sentinel-dvpnd key show operator --instance "$INSTANCE" | jq -r .public_key)
 G=$($REAL_DVPN grant search --granter "$OWNER" --grantee "$DEVICE" | jq -r '.[0].address // empty')
-if [ -n "$G" ]; then
+if [ -n "$G" ] && [ "${FX_NO_LIVE_WRITE:-0}" = 1 ]; then
+  echo "update-grant-absolute  skipped: FX_NO_LIVE_WRITE=1 (it signs two update-grant transactions)" | tee -a "$LOG"
+elif [ -n "$G" ]; then
   J1=$($REAL_DVPN grant show "$G" | jq -cS .value); A=$(echo "$J1" | jq -r .allowance)
   $REAL_DVPN grant update-grant --grant "$G" --allowance $((A + 1)) >"$FX/ug1.out" 2>&1; sleep 8
   B=$($REAL_DVPN grant show "$G" | jq -r .value.allowance)

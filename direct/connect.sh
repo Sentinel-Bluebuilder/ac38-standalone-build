@@ -125,9 +125,11 @@ if [ -n "${ESCROW:-}" ] && [ "$ESCROW" -lt "$MIN_ESCROW" ]; then
     "ESCROW=$MIN_ESCROW NODE=$NODE sh direct/connect.sh" none
 fi
 ESCROW=${ESCROW:-$((PRICE * UNITS))}
+if [ -z "${ALLOWANCE:-}" ]; then CAP_ROOM="10 deposits at this price"
+else CAP_N=$((ALLOWANCE / ESCROW)); [ "$CAP_N" = 1 ] && CAP_W=deposit || CAP_W=deposits; CAP_ROOM="room for $CAP_N $CAP_W of $(tdvpn "$ESCROW") tDVPN"; fi
 ALLOWANCE=${ALLOWANCE:-$((10 * ESCROW))}   # default grant cap: 10 deposits at this price (a running total)
 [ -n "$LEFT" ] || LEFT=$ALLOWANCE
-echo "grant cap $(tdvpn "$ALLOWANCE") tDVPN ($([ -n "$GRANT" ] && echo "grant $GRANT has $(tdvpn "$LEFT") left" || echo "new grant: 10 deposits of $(tdvpn "$ESCROW") tDVPN; ALLOWANCE=<base units> sets another"))" >&2
+echo "grant cap $(tdvpn "$ALLOWANCE") tDVPN ($([ -n "$GRANT" ] && echo "grant $GRANT has $(tdvpn "$LEFT") left" || echo "new grant: $CAP_ROOM; ALLOWANCE=<base units> sets another"))" >&2
 HOST=$(echo "$URI" | sed -e 's#^https://##' -e 's#:[0-9]*$##' -e 's#/.*##')
 NODE_IP=$(plat_resolve_ipv4 "$HOST") || NODE_IP=""
 [ -n "$NODE_IP" ] || fail "$E_OTHER" node-offline "cannot resolve node host $HOST" "env -u NODE sh direct/connect.sh" none
@@ -167,7 +169,7 @@ if [ -n "$APPROVE" ]; then
   fee_tx 1   # wallet approve-delegate, signed by the owner
 fi
 if [ -z "$GRANT" ]; then
-  WHAT="open grant cap $ALLOWANCE + delegate $ALLOWANCE base units ($(tdvpn "$ALLOWANCE") tDVPN = 10 deposits at this price, a running total that closes do not give back; ALLOWANCE=<base units> sets another) (owner pays ~0.0017 SOL rent, back on close-grant); "
+  WHAT="open grant cap $ALLOWANCE + delegate $ALLOWANCE base units ($(tdvpn "$ALLOWANCE") tDVPN = $CAP_ROOM, a running total that closes do not give back; ALLOWANCE=<base units> sets another) (owner pays ~0.0017 SOL rent, back on close-grant); "
   payee rent "new grant account (program $PROGRAM_ID)" 0 "$RENT_GRANT" yes owner
   fee_tx 2   # grant open-grant + wallet approve-delegate, both signed by the owner
 fi

@@ -120,7 +120,7 @@ these scripts by itself.
 |---|---|
 | `sentinel-dvpn`, the command line. It holds your owner key | Sentinel's public source, [commit `26de5240`](https://github.com/sentinel-official/sentinel-solana/tree/26de52407c5b722cfecad1772dcbeefd984ef6d0), built for devnet |
 | `sentinel-dvpnd`, the service. It holds the device key and runs the tunnel | **our patched build, the same file as in the v0.3.0 app; the patch source is not published** |
-| the protocol programs | their public projects |
+| the protocol programs | their public projects; versions, licenses and sources: [`direct/licenses/`](../direct/licenses/README.md) |
 
 The installer checks the release's `SHA256SUMS` against the hash written into it, then every file against that list, and
 stops on a mismatch (exit 5). Want only public source? `sh direct/build.sh` (Linux, Go 1.27.3) builds both
@@ -169,8 +169,8 @@ without a terminal needs `sudo` to work without a password. The schemas are in [
 
 | Key | Where | Created by | Pays |
 |---|---|---|---|
-| owner (your wallet) | `~/.sentinel-dvpn/keys/owner.json` | `sentinel-dvpn key new owner --unencrypted` (install.sh does it) | the tDVPN escrow, plus the rent for the grant (0.00167 SOL) and fees for the owner-signed steps |
-| device ("operator") | `/var/lib/sentinel-dvpn/c1/keys/` (root only) | `sentinel-dvpnd init` | every fee the daemon pays, plus the rent for each channel (0.00217 SOL) and for your user account (0.00124 SOL, once) |
+| owner (your wallet) | `~/.sentinel-dvpn/keys/owner.json` | `sentinel-dvpn key new owner --unencrypted` (install.sh does it) | the tDVPN escrow, plus the rent for the grant (about 0.0009 SOL) and fees for the owner-signed steps |
+| device ("operator") | `/var/lib/sentinel-dvpn/c1/keys/` (root only) | `sentinel-dvpnd init` | every fee the daemon pays, plus the rent for each deposit (about 0.0011 SOL) and for your user account (about 0.0006 SOL). Rent comes back when the account closes |
 
 The paths are for Linux. The device folder is `/Library/Application Support/sentinel-dvpn/c1/` on macOS and
 `C:\ProgramData\sentinel-dvpn\c1\` on Windows; the owner key is in `.sentinel-dvpn/keys/` in your home folder on all three.
@@ -220,7 +220,6 @@ The daemon's routing rule (`lookup main suppress_prefixlength 0`) lets that `/32
 **Locked out anyway?** Use the cloud's serial console, or reboot the VM. The tunnel and routes are not
 persistent, and the service starts with no session. Then run `sudo sentinel-dvpnd doctor --instance c1`.
 It reports a leftover persisted kill switch if there is one.
-
 
 ## Uninstall
 

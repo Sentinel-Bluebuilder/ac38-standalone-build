@@ -18,18 +18,18 @@ A preview also says who gets paid, the fee and the rent:
 | `comesBack` | yes, no, unspent-part (escrow: what the node does not redeem) or yours (a send between your own keys) |
 | `feeLamports` | the network fees this step pays |
 | `feeSource` | how the fee was counted: fixed, 5000 lamports per signature, one signature per transaction |
-| `rentLamports` | the rent this step pays for new accounts (it comes back when they close, except the user account) |
+| `rentLamports` | the rent this step pays for new accounts (it comes back when they close) |
 | `rentSource` | where the rent amounts come from: measured on devnet on 2026-11-20 |
 
-Every script at a glance (amounts measured on devnet on 2026-11-20, see "Money rules"; the preview `what`
-names the exact ones):
+Every script at a glance (rent read on devnet on 2026-12-13, see "Money rules"; the preview names the exact
+amounts). On Windows each script has the same name with `.ps1`:
 
 | Script | Does | Costs (who gets it) | Prints (`next`) | Undo |
 |---|---|---|---|---|
-| `sudo sh direct/install.sh` | installs the two tools (checked against `SHA256SUMS`), makes the owner key, registers the daemon service (it starts in `connect.sh`, once the grant exists) | nothing on chain | `owner`, `device` (`next`: fund) | `sudo systemctl disable --now` the `sentinel-dvpnd` socket and service (instance `c1`); keep the owner key |
+| `sudo sh direct/install.sh` | installs the two tools (checked against `SHA256SUMS`), makes the owner key, registers the daemon service (it starts in `connect.sh`, once the grant exists) | nothing on chain | `owner`, `device` (`next`: fund) | [DIRECT.md](DIRECT.md#uninstall), "Uninstall"; keep the owner key |
 | `sh direct/fund-request.sh` | prints the one funding message; `--wait` waits | nothing | `funded` (`next`: `connect.sh`) | not needed |
 | `sh direct/fund-device.sh --yes` | sends `--sol` SOL (default 0.02) from the owner to the device | that SOL to the device (yours) + a 5000-lamport fee | `signature`, `deviceLamports` | not needed (the device spends it on fees and rent) |
-| `sh direct/connect.sh --yes` | first run: grant + delegate (the spending cap); then opens a channel and connects | the deposit (escrow; the node gets only what it redeems) + rent: grant 0.00167 SOL (owner), channel 0.00217 SOL and user account 0.00124 SOL once (device) + fees | `exitIp`, `node`, `channel` (`next`: `disconnect.sh`) | `disconnect.sh`, then `refund.sh --yes` |
+| `sh direct/connect.sh --yes` | first run: grant + delegate (the spending cap); then opens a channel and connects | the deposit (escrow; the node gets only what it redeems) + rent: grant 0.00085 SOL (owner), channel 0.0011 SOL and user account 0.00063 SOL (device) + fees | `exitIp`, `node`, `channel` (`next`: `disconnect.sh`) | `disconnect.sh`, then `refund.sh --yes` |
 | `sh direct/disconnect.sh` | ends the session | nothing (signs nothing) | `spent`, `tunnel` (`next`: `refund.sh`) | `connect.sh --yes` |
 | `sh direct/status.sh` | shows the live session, look only (session, node, protocol, channel, exit IP) | nothing (signs nothing) | `connected` (`next`: null, or `sh direct/disconnect.sh  # only if this run started the session`) | nothing to undo |
 | `sh direct/refund.sh --yes` | starts closing, after 2 h closes, withdraws | fees; the unspent escrow and the channel rent come back | `closeAfter`, then `userBalance` (`next`: wait, then run it again) | not needed; `--revoke` also closes the grant (its rent comes back). It closes every grant of the owner, including those of other machines that use the same owner key; the preview names each one |
@@ -54,8 +54,8 @@ names the exact ones):
 | 5 | refused for safety | `checksum-mismatch`, `key-unsafe`, `insecure-key`, `tx-mismatch` (Path B only; Path A uses 5 for its kill-switch codes) |
 | 6 | network or RPC, and no deposit can be open | `rpc-busy`, `rpc-unavailable` with money `none`, `download-failed` |
 
-Each exit class is tested by `sh direct/faults.sh`. The run on Azure Ubuntu 24.04 on 2026-11-20 at 21:08Z gave
-114 pass, 0 fail. Lines from that run for exits 4, 5 and 6 (case, code, exit, money):
+Each exit class is tested by `sh direct/faults.sh`. The run on Ubuntu 24.04 on 2026-12-12 gave 262 pass, 0 fail
+([PROOF.md](https://github.com/Sentinel-Bluebuilder/agentic-privacy-solana-devnet/blob/main/docs/PROOF.md)). Example lines for exits 4, 5 and 6 (case, code, exit, money), from an earlier run:
 
 ```text
 no-key                 code=no-wallet            exit=4 money=none    | PASS
@@ -91,7 +91,9 @@ name; codes with no Path A twin are Path B only:
 
 ### 1. Get the tools
 
-Prebuilt (release `direct-v1`, checked against `direct/SHA256SUMS`) or built from source:
+The normal way is the one-line install in [DIRECT.md](DIRECT.md): the release `direct-v2`, every file checked. This section
+builds both tools from Sentinel's public source instead (Linux; the same bytes as the older release `direct-v1`,
+`direct/SHA256SUMS`):
 
 ```sh
 sh direct/build.sh
@@ -161,7 +163,7 @@ Ask for both at once:
 - owner: tDVPN to spend (the ask is 2 × the market p75 price × `UNITS`: 100 tDVPN today; see "Market defaults" in step 5) + 0.01 SOL
 - device: 0.03 SOL
 
-The device needs about 0.0022 SOL per new channel (rent + fee), so 0.03 SOL covers ~12 channels.
+The device needs about 0.0011 SOL per new channel (rent + fee), so 0.03 SOL covers more than 20 open channels.
 The public Sentinel tools have no SOL transfer command. If your funder sent everything to the owner,
 move the device's share yourself:
 
@@ -231,6 +233,23 @@ sentinel-dvpn node inspect <node address>                 # verifies signed meta
 | tDVPN minimum ("funded") | the deposit that connect's preview shows with the same settings | 50 tDVPN | `MIN_DVPN=<base units>` |
 | SOL | ask owner 0.01, device 0.03; funded at owner 0.005, device 0.01 | | `MIN_OWNER_SOL`, `MIN_DEVICE_SOL` |
 
+**Installer settings.** Set them before the command; with `sudo`, after `sudo`.
+
+| Setting | For | What it does |
+|---|---|---|
+| `DIR` | `get.sh`, `get.ps1` | the folder for the scripts (default: `agentic-privacy` in the current folder) |
+| `KEYFILE` | `get`, `install` | an owner key file you already have; it is copied in and never replaces another key |
+| `OWNER` | `get`, `install` | the owner's address, when the key is kept somewhere else |
+| `SKIP_PROTOCOLS` | `get`, `install` | protocols to leave out, for example `"amneziawg"` |
+| `KILL_SWITCH` | `get`, `install` | `on` or `off`. Default: off on the first install; a rerun keeps the value you have |
+| `INSTANCE` | all | the service's name on this computer (default `c1`); use the same one for every script |
+| `BUNDLE_URL`, `BUNDLE_DIR` | `install` | take the bundle from another release URL, or from a folder you already unpacked |
+| `BUNDLE_SUMS_SHA256` | `install` | accept only a `SHA256SUMS` with this hash (`get` sets it) |
+| `RELEASE_FILE` | `install` | a file naming the release and its hash (default: `direct/RELEASE`, written by `get`) |
+| `BUILD=1` | `install.sh`, Linux | build both tools from Sentinel's public source instead |
+| `FOREGROUND=1` | `install.sh` | register no service; run the daemon yourself |
+| `RPC_URL` | all | your own Solana devnet RPC, when the public one is too busy |
+
 When the cheapest node is above the cap, `connect.sh` refuses with `price-cap` (exit 4, money `none`)
 and names the number, for example: `cheapest matching node above the cap: 60 tDVPN/GB (cap 50); set MAX_PRICE=60`,
 with `next` `MAX_PRICE=60 sh direct/connect.sh`.
@@ -297,16 +316,19 @@ sentinel-dvpn user withdraw-user-balance                             # user bala
 - To end the cap completely: `sh direct/refund.sh --revoke --yes` runs `grant close-grant` (grant rent goes back to
   the owner) and `wallet revoke-delegate`.
 
-## Money rules, measured on 2026-11-20
+## Money rules
+
+Rent is what devnet asked on 2026-12-13. The network changes it (it was about twice as much on 2026-11-20); the preview shows
+the amount of the day. An account returns the rent it was opened with.
 
 | Item | Amount | Comes back? |
 |---|---|---|
 | channel escrow | what you pass (connect.sh: the node price × `UNITS`) | the unspent part, after close + withdraw |
 | node charges | what `spent` shows (12 base units for 50 s / 5.5 MB) | no, that is the price |
 | grant allowance | charged per new channel escrow | no; raise it with `grant update-grant` |
-| grant rent (owner) | 1671320 lamports | yes, on `grant close-grant` |
-| user account rent (device) | 1244600 lamports, once | no: these scripts never close the user account |
-| channel rent (device) | 2169160 lamports per channel | yes, to the device on `close-channel` |
+| grant rent (owner) | 847175 lamports | yes, on `grant close-grant` |
+| user account rent (device) | 630875 lamports, with the first deposit | yes, to the device: the last withdraw closes the account when no deposit is left |
+| channel rent (device) | 1099525 lamports per channel | yes, to the device on `close-channel` |
 | fees | 5000 lamports per transaction | no |
 
 ## If something fails

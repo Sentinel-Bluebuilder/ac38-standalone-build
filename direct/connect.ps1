@@ -138,13 +138,14 @@ Invoke-Direct {
     elseif ($deleg -lt $escrow) { $approve = [long]$LEFT }
   }
 
+  Read-Rent   # today's rent for the accounts this preview may open
   $what = ''
   if ($approve) {
     $what = "approve delegate $approve base units ($(Format-Tdvpn $approve) tDVPN = what grant $GRANT has left; the wallet's approval now covers $(Format-Tdvpn $deleg), too little for this deposit); "
     Add-FeeTx 1   # wallet approve-delegate, signed by the owner
   }
   if (-not $GRANT) {
-    $what = "open grant cap $allowance + delegate $allowance base units ($(Format-Tdvpn $allowance) tDVPN = $(Get-DepositRoom $allowance $escrow), a running total that closes do not give back; ALLOWANCE=<base units> sets another) (owner pays ~0.0017 SOL rent, back on close-grant); "
+    $what = "open grant cap $allowance + delegate $allowance base units ($(Format-Tdvpn $allowance) tDVPN = $(Get-DepositRoom $allowance $escrow), a running total that closes do not give back; ALLOWANCE=<base units> sets another) (owner pays $(Format-Sol $RENT_GRANT) SOL rent, back on close-grant); "
     Add-Payee rent "new grant account (program $PROGRAM_ID)" 0 $RENT_GRANT yes owner
     Add-FeeTx 2   # grant open-grant + wallet approve-delegate, both signed by the owner
   }
@@ -152,12 +153,12 @@ Invoke-Direct {
     $what += "spend from open channel $channel to node $node ($price base units/GB, $PROTOCOL; no new deposit)"
     $script:FEE_NOTE = "reusing channel $channel sends no new transaction; the node redeems your signed vouchers itself"
   } else {
-    $what += "deposit $escrow base units ($(Format-Tdvpn $escrow) tDVPN = $units GB) into a new channel to node $node ($(Format-Tdvpn $price) tDVPN/GB, $PROTOCOL; device pays ~0.0022 SOL rent, back on close)"
+    $what += "deposit $escrow base units ($(Format-Tdvpn $escrow) tDVPN = $units GB) into a new channel to node $node ($(Format-Tdvpn $price) tDVPN/GB, $PROTOCOL; device pays $(Format-Sol $RENT_CHANNEL) SOL rent, back on close)"
     if ($other) { $what += "; the open deposit in channel $other belongs to another device key and cannot be used here: $(D refund '--yes') gets it back" }
     Add-Payee deposit $node $escrow 0 unspent-part owner
     Add-Payee rent "new channel account (program $PROGRAM_ID)" 0 $RENT_CHANNEL yes device
     $users = @(Read-Json (Invoke-Try none sentinel-dvpn @('user', 'search', '--owner', $owner)) 'user search' | Where-Object { $_ })
-    if (-not $users.Count) { Add-Payee rent "new user account (program $PROGRAM_ID)" 0 $RENT_USER no device }
+    if (-not $users.Count) { Add-Payee rent "new user account (program $PROGRAM_ID)" 0 $RENT_USER yes device }   # back to the device on the last withdraw (no channel open)
     Add-FeeTx 1   # the daemon's channel open, signed and paid by the device
     $script:FEE_NOTE = 'the node is paid only what it redeems from the escrow; the rest comes back through refund.ps1'
   }
@@ -166,10 +167,10 @@ Invoke-Direct {
   # --- 1. grant + delegate ---
   if (-not $GRANT) {
     [void](Invoke-Try none sentinel-dvpn @('grant', 'open-grant', '--grantee', $device, '--target', $ANY_TARGET, '--permissions', $PERMISSIONS, '--never-expires', '--allowance', "$allowance"))
-    $script:PAID_NOTE = 'No tDVPN was paid and no deposit is open. This run opened the grant (about 0.0017 SOL rent plus a fee); it stays, and the next connect signs the approval that is missing. close-all.ps1 returns the rent.'
+    $script:PAID_NOTE = "No tDVPN was paid and no deposit is open. This run opened the grant (about $(Format-Sol $RENT_GRANT) SOL rent plus a fee); it stays, and the next connect signs the approval that is missing. close-all.ps1 returns the rent."
     Start-Sleep -Seconds 7   # 7 s between transactions of one wallet
     [void](Invoke-Try none sentinel-dvpn @('wallet', 'approve-delegate', '--amount-base-units', "$allowance"))
-    $script:PAID_NOTE = 'No tDVPN was paid and no deposit is open. This run signed the grant and the delegate (about 0.0017 SOL rent plus two fees); they stay for the next connect, and close-all.ps1 returns the rent.'
+    $script:PAID_NOTE = "No tDVPN was paid and no deposit is open. This run signed the grant and the delegate (about $(Format-Sol $RENT_GRANT) SOL rent plus two fees); they stay for the next connect, and close-all.ps1 returns the rent."
   } elseif ($approve) {
     [void](Invoke-Try none sentinel-dvpn @('wallet', 'approve-delegate', '--amount-base-units', "$approve"))
     $script:PAID_NOTE = 'No tDVPN was paid and no deposit is open. This run signed the approval (one fee, 0.000005 SOL); it stays for the next connect.'

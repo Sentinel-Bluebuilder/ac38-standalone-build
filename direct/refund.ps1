@@ -49,6 +49,7 @@ Invoke-Direct {
   $bal = Get-UserBalance none
   # every grant the owner gave, not only this device's: an old device's grant would keep its permission and its rent
   $grants = @()
+  $userAcct = [string](@(Read-Json (Invoke-Try none sentinel-dvpn @('user', 'search', '--owner', $owner)) 'user search' | Where-Object { $_ }) | Select-Object -First 1).address
   if ($revoke) { $grants = @(Read-Json (Invoke-Try none sentinel-dvpn @('grant', 'search', '--granter', $owner)) 'grant search' | Where-Object { $_ -and $_.address }) }
 
   $waitUntil = if ($toStart.Count) { $now + $grace } else { 0 }
@@ -85,17 +86,21 @@ Invoke-Direct {
     Out-Summary refund (D connect) ([ordered]@{ note = 'done: nothing left locked'; userBalance = $bal })
     exit 0
   }
-  # who gets what back, and the fees
+  # who gets what back, and the fees: rent as each closing account holds it now, else today's rent (Read-Rent)
+  Read-Rent
+  $script:RENT_HELD = 'refunds: the lamports each closing account holds now (getBalance), else the amount above'
   Add-FeeTx $toStart.Count; Add-FeeTx $toClose.Count   # one start-close-channel / close-channel each, signed by the owner
   if ($toClose.Count) {
     Add-Payee refund $owner $escrowClose 0 unspent-part program
-    Add-Payee refund $device 0 ($toClose.Count * $RENT_CHANNEL) yes program
+    Add-Payee refund $device 0 ([long](@($toClose | ForEach-Object { Get-HeldRent $_ $RENT_CHANNEL }) | Measure-Object -Sum).Sum) yes program
   }
   if ($bal -gt 0 -or $toClose.Count) { Add-FeeTx 1 }   # withdraw-user-balance
   if ($bal -gt 0) { Add-Payee refund $owner $bal 0 yes program }
+  # the last withdraw (no channel left open or waiting) closes the user account: its rent goes to the device
+  if ($userAcct -and ($bal -gt 0 -or $toClose.Count) -and -not $toStart.Count -and -not $waits.Count) { Add-Payee refund $device 0 (Get-HeldRent $userAcct $RENT_USER) yes program }
   if ($revoke -and $waitUntil -eq 0) {
     Add-FeeTx ($grants.Count + 1)   # one grant close-grant each + wallet revoke-delegate
-    if ($grants.Count) { Add-Payee refund $owner 0 ($grants.Count * $RENT_GRANT) yes program }
+    if ($grants.Count) { Add-Payee refund $owner 0 ([long](@($grants | ForEach-Object { Get-HeldRent ([string]$_.address) $RENT_GRANT }) | Measure-Object -Sum).Sum) yes program }
   }
   if ($toStart.Count) { $script:FEE_NOTE = "starting a close returns nothing yet: up to $escrowStart base units come back on the run after the 2 h wait" }
   Confirm $what $self

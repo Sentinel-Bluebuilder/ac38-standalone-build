@@ -14,6 +14,7 @@
 # sentinel-dvpnd.cmd, curl.cmd in a temp folder put first on PATH) that return the upstream error text seen live.
 # NO MONEY MOVES: the shims block every `sentinel-dvpn client start` and every sendTransaction. The one live
 # write is the grant-cap check: two `grant update-grant` calls (+1 base unit, then back), 2 fees of 5000 lamports.
+# FX_NO_LIVE_WRITE=1 skips it, for a wallet that may only preview.
 # IT CHANGES THE BOX: it stops and restarts the daemon service (an active session ends). Run it on a test box.
 # Prints one line per case, then {"ok":...,"step":"faults","pass":N,"fail":M,"log":...}. Exit 0 all pass, 1 any fail.
 $ErrorActionPreference = 'Stop'
@@ -184,6 +185,11 @@ $shimCurl = @'
 $all = $args -join ' '; $body = ''
 foreach ($a in $args) { if ("$a".StartsWith('@') -and (Test-Path -LiteralPath "$a".Substring(1))) { $body = [System.IO.File]::ReadAllText("$a".Substring(1)) } }
 if ($body -match 'sendTransaction' -and $env:FX_CURL_SEND_LOST) { exit 28 }   # curl's timeout: no body
+if ($body -match 'getMinimumBalanceForRentExemption' -and $env:FX_CURL_RENT) {   # "201=847175,299=..." or fail (no answer)
+  if ($env:FX_CURL_RENT -eq 'fail') { [Console]::Error.WriteLine('curl: (7) Failed to connect to the RPC'); exit 7 }
+  if ($body -match '"params":\[(\d+)\]') { foreach ($kv in $env:FX_CURL_RENT.Split(',')) { $q = $kv.Split('='); if ($q[0] -eq $Matches[1]) { [Console]::Out.WriteLine("{`"jsonrpc`":`"2.0`",`"result`":$($q[1]),`"id`":1}"); exit 0 } } }
+}
+if ($body -match 'getBalance' -and $env:FX_CURL_BAL) { [Console]::Out.WriteLine("{`"jsonrpc`":`"2.0`",`"result`":{`"value`":$($env:FX_CURL_BAL)},`"id`":1}"); exit 0 }
 if ($body -match 'getTokenAccountsByOwner' -and $env:FX_CURL_TACCTS) { [Console]::Out.WriteLine($env:FX_CURL_TACCTS); exit 0 }
 if ($body -match 'sendTransaction') { if ($env:FX_CURL_SEND) { [Console]::Out.WriteLine($env:FX_CURL_SEND) } else { [Console]::Out.WriteLine('{"error":{"code":-32002,"message":"faults shim: send blocked"}}') }; exit 0 }
 if ($body -match 'getSignatureStatuses' -and $env:FX_CURL_STATUS) { [Console]::Out.WriteLine($env:FX_CURL_STATUS); exit 0 }
@@ -381,7 +387,21 @@ $E429 = 'error: searching accounts: (*jsonrpc.RPCError)(0x30)({\n Code: (int) 42
 $EREFUSED = 'error: fetching config: rpc call getAccountInfo() on http://127.0.0.1:9: Post "http://127.0.0.1:9": dial tcp 127.0.0.1:9: connectex: No connection could be made because the target machine actively refused it.'
 $EPIPE = 'error: calling daemon: open \\.\pipe\ProtectedPrefix\Administrators\sentinel-dvpn\c1: The system cannot find the file specified.'
 $nodesNow = @(ConvertFrom-JsonList (Real $REAL_DVPN @('node', 'search', '--service', 'wireguard', '--live')))
-$NODE_OK = [string](@($nodesNow) | Sort-Object { [long]$_.value.channel_price_per_gb } | Select-Object -First 1).address
+# the cheapest live node that lists ONLY wireguard, has a price, and that `node show` still finds on chain
+# (search can list a node whose account is gone; connect then ends node-gone and the price cases fail)
+$NODE_OK = ''
+$cands = @(@($nodesNow) | Where-Object {
+    $m = 0L; [void][long]::TryParse("$($_.value.protocols)", [ref]$m)
+    ("$($_.value.channel_price_per_gb)" -match '^[1-9][0-9]*$') -and $m -gt 0 -and (($m -band ($m - 1)) -eq 0) } |
+  Sort-Object { [long]$_.value.channel_price_per_gb } | Select-Object -First 5)
+foreach ($c in $cands) {
+  $a = [string]$c.address
+  $shown = @(Real $REAL_DVPN @('node', 'show', $a)) -join "`n"
+  $sj = $null; try { $sj = $shown | ConvertFrom-Json } catch { Log "node show $a  not JSON, skipped: $($shown.Substring(0, [Math]::Min(200, $shown.Length)))" }
+  if ($sj -and "$($sj.value.channel_price_per_gb)" -match '^[1-9][0-9]*$') { $NODE_OK = $a; break }
+  Log "node $a  listed live but node show has no priced account; next candidate"
+}
+if (-not $NODE_OK) { Write-Output '{"ok":false,"step":"faults","error":"no live, priced, wireguard-only node that node show finds"}'; exit 1 }
 $none = @{}
 Log "faults.ps1 $([DateTime]::UtcNow.ToString('s'))Z on $env:COMPUTERNAME; PowerShell $($PSVersionTable.PSVersion); node $NODE_OK"
 
@@ -621,18 +641,28 @@ $FX_OTHER = '{"address":"FaultsOtherChan","value":{"status":0,"escrow":5000000,"
 $FX_MINE = '{"address":"FaultsMyChan","value":{"status":0,"escrow":5000000,"redeemed":0,"voucher_signer":"' + $DEVICE + '"}}'
 Pv channel-other-device { param($j) $j.what -notmatch 'spend from open channel' -and $j.what.Contains('FaultsOtherChan belongs to another device key') -and @($j.payees | Where-Object { $_.role -eq 'deposit' -and $_.baseUnits -gt 0 }).Count -eq 1 } @{ FX_MATCH = 'channel search'; FX_OUT = "[$FX_OTHER]" } connect
 Pv channel-own-picked { param($j) $j.what.Contains('spend from open channel FaultsMyChan') -and @($j.payees | Where-Object { $_.role -eq 'deposit' }).Count -eq 0 } @{ FX_MATCH = 'channel search'; FX_OUT = "[$FX_OTHER,$FX_MINE]" } connect
-Pv grant-cap-default { param($j) $e = (@($j.payees | Where-Object { $_.role -eq 'deposit' }) | Select-Object -First 1).baseUnits; $(if ($null -eq $e) { $j.what -match 'open grant cap [0-9]+ \+ delegate [0-9]+ base units' } else { $j.what.Contains("open grant cap $($e * 10) + delegate $($e * 10) base units") }) -and @($j.payees | Where-Object { $_.lamports -eq 1671320 }).Count } @{ FX_MATCH = 'grant search'; FX_OUT = '[]' } connect
+# rent: stubbed answers to getMinimumBalanceForRentExemption for the sizes the scripts ask (FX_CURL_RENT=fail: no answer)
+$RENT_STUB = '201=847175,299=1099525,117=630875'
+Pv grant-cap-default { param($j) $e = (@($j.payees | Where-Object { $_.role -eq 'deposit' }) | Select-Object -First 1).baseUnits; $(if ($null -eq $e) { $j.what -match 'open grant cap [0-9]+ \+ delegate [0-9]+ base units' } else { $j.what.Contains("open grant cap $($e * 10) + delegate $($e * 10) base units") }) -and @($j.payees | Where-Object { $_.lamports -eq 847175 }).Count } @{ FX_MATCH = 'grant search'; FX_OUT = '[]'; FX_CURL_RENT = $RENT_STUB } connect
 if (Test-Need payees-fund-dev funded) { Pv payees-fund-dev { param($j) @($j.payees).Count -eq 1 -and $j.payees[0].role -eq 'transfer' -and $j.payees[0].payer -eq 'owner' -and $j.payees[0].lamports -eq 1000000 -and $j.feeLamports -eq 5000 -and $j.rentLamports -eq 0 } $none fund-device @('--sol', '0.001') }
 $CH_OPEN = '2' + ('1' * 42); $CH_DUE = '3' + ('1' * 42)
 $FX_REFUND_CH = "[{`"address`":`"$CH_OPEN`",`"value`":{`"status`":0,`"escrow`":2000,`"redeemed`":0,`"close_started_at`":0}},{`"address`":`"$CH_DUE`",`"value`":{`"status`":1,`"escrow`":1000000,`"redeemed`":12,`"close_started_at`":1}}]"
-Pv payees-refund { param($j) @($j.payees | Where-Object { $_.role -eq 'refund' -and $_.payer -eq 'program' -and $_.baseUnits -eq 999988 }).Count -and @($j.payees | Where-Object { $_.lamports -eq 2169160 }).Count -and $j.feeLamports -ge 15000 -and $j.rentLamports -eq 0 } @{ FX_MATCH = 'channel search'; FX_OUT = $FX_REFUND_CH } refund
+Pv payees-refund { param($j) @($j.payees | Where-Object { $_.role -eq 'refund' -and $_.payer -eq 'program' -and $_.baseUnits -eq 999988 }).Count -and @($j.payees | Where-Object { $_.lamports -eq 1099525 }).Count -and $j.feeLamports -ge 15000 -and $j.rentLamports -eq 0 } @{ FX_MATCH = 'channel search'; FX_OUT = $FX_REFUND_CH; FX_CURL_RENT = $RENT_STUB; FX_CURL_BAL = '0' } refund
 # --revoke closes every grant of the owner, a replaced device's too, and names each one (no channels here, so nothing waits)
-Pv revoke-all-grants { param($j) $j.what.Contains('close grant FaultsGrantA (another device: FaultsOldDevice') -and $j.what.Contains('close grant FaultsGrantB') -and @($j.payees | Where-Object { $_.role -eq 'refund' -and $_.lamports -eq 2 * 1671320 }).Count -and $j.feeLamports -ge 15000 } @{
-  FX_MATCH = 'grant search'; FX_OUT = '[{"address":"FaultsGrantA","value":{"grantee":"FaultsOldDevice"}},{"address":"FaultsGrantB","value":{"grantee":"FaultsDevice"}}]'; FX_MATCH2 = 'channel search'; FX_OUT2 = '[]' } refund @('--revoke')
+Pv revoke-all-grants { param($j) $j.what.Contains('close grant FaultsGrantA (another device: FaultsOldDevice') -and $j.what.Contains('close grant FaultsGrantB') -and @($j.payees | Where-Object { $_.role -eq 'refund' -and $_.lamports -eq 2 * 847175 }).Count -and $j.feeLamports -ge 15000 } @{
+  FX_MATCH = 'grant search'; FX_OUT = '[{"address":"FaultsGrantA","value":{"grantee":"FaultsOldDevice"}},{"address":"FaultsGrantB","value":{"grantee":"FaultsDevice"}}]'; FX_MATCH2 = 'channel search'; FX_OUT2 = '[]'; FX_CURL_RENT = $RENT_STUB; FX_CURL_BAL = '0' } refund @('--revoke')
 # the real CLI takes --granter alone (no --grantee) and answers JSON: refund --revoke depends on it
 $gAll = Real $REAL_DVPN @('grant', 'search', '--granter', $OWNER); $gWhy = ''; $gN = 0
 if (-not "$gAll".Trim()) { $gWhy = ' no answer;' } else { try { $gN = @(ConvertFrom-JsonList $gAll | Where-Object { $_ }).Count } catch { $gWhy = " not JSON: $($_.Exception.Message);" } }
 Add-Result grant-search-all $gWhy "grants of this owner: $gN"
+Pv rent-read { param($j) $j.rentSource.StartsWith('read from the network now: grant 847175, channel 1099525, user account 630875 lamports') -and @($j.payees | Where-Object { $_.role -eq 'rent' -and $_.lamports -eq 847175 }).Count } @{ FX_MATCH = 'grant search'; FX_OUT = '[]'; FX_CURL_RENT = $RENT_STUB } connect
+Pv rent-fallback { param($j) $j.rentSource.StartsWith('measured on devnet 2026-11-20 (the network did not answer): grant 1671320, channel 2169160, user account 1244600 lamports') -and @($j.payees | Where-Object { $_.role -eq 'rent' -and $_.lamports -eq 1671320 }).Count } @{ FX_MATCH = 'grant search'; FX_OUT = '[]'; FX_CURL_RENT = 'fail' } connect
+Pv rent-user-back { param($j) @($j.payees | Where-Object { $_.role -eq 'rent' -and $_.to -like 'new user account*' -and $_.lamports -eq 630875 -and $_.comesBack -eq 'yes' -and $_.payer -eq 'device' }).Count -eq 1 } @{ FX_MATCH = 'user search'; FX_OUT = '[]'; FX_MATCH2 = 'channel search'; FX_OUT2 = '[]'; FX_CURL_RENT = $RENT_STUB } connect
+$FX_DUE_ONLY = "[{`"address`":`"$CH_DUE`",`"value`":{`"status`":1,`"escrow`":1000000,`"redeemed`":12,`"close_started_at`":1}}]"
+# refund: an old channel holds the old rent; the preview gives what it really holds (getBalance), not today's amount
+Pv refund-held-rent { param($j) @($j.payees | Where-Object { $_.role -eq 'refund' -and $_.to -eq $DEVICE -and $_.lamports -eq 2169160 }).Count -ge 1 -and $j.rentSource.Contains('refunds: the lamports each closing account holds now (getBalance)') } @{ FX_MATCH = 'channel search'; FX_OUT = $FX_DUE_ONLY; FX_CURL_RENT = $RENT_STUB; FX_CURL_BAL = '2169160' } refund
+# refund: the last withdraw (no channel left open or waiting) closes the user account; its rent goes to the device
+Pv refund-user-rent { param($j) $j.what.Contains('withdraw user balance') -and @($j.payees | Where-Object { $_.role -eq 'refund' -and $_.to -eq $DEVICE -and $_.lamports -eq 630875 -and $_.comesBack -eq 'yes' }).Count -eq 1 } @{ FX_MATCH = 'channel search'; FX_OUT = $FX_DUE_ONLY; FX_MATCH2 = 'user search'; FX_OUT2 = '[{"address":"FaultsUserAcct","value":{"balance":5}}]'; FX_CURL_RENT = $RENT_STUB; FX_CURL_BAL = '0' } refund
 if (Test-Need payees-close-all funded) { Pv payees-close-all { param($j) @($j.payees | Where-Object { $_.role -eq 'transfer' -and $_.to -eq $HOLDER }).Count -ge 1 -and $j.feeLamports -ge 5000 } $none close-all @('--to', $HOLDER) }
 # two tDVPN token accounts on the owner: the preview sends both balances and both rents
 $fxTa = '{"pubkey":"FaultsShimTokenAccount%N","account":{"owner":"TokenProgram","lamports":%L,"data":{"parsed":{"info":{"tokenAmount":{"amount":"%A","decimals":6}}}}}}'
@@ -806,7 +836,8 @@ ClM cl-node-text-unclear node-gone unclear unclear 'opening session: node not fo
 # --- live: is update-grant --allowance absolute? (the spending-limit next relies on it) ---
 $env:PATH = $PATH0
 $g = [string](@(ConvertFrom-JsonList (Real $REAL_DVPN @('grant', 'search', '--granter', $OWNER, '--grantee', $DEVICE))) | Select-Object -First 1).address
-if ($g) {
+if ($g -and $env:FX_NO_LIVE_WRITE -eq '1') { Log 'update-grant-absolute  skipped: FX_NO_LIVE_WRITE=1 (it signs two update-grant transactions)' }
+elseif ($g) {
   $j1 = ((Real $REAL_DVPN @('grant', 'show', $g)) | ConvertFrom-Json).value; $a0 = [long]$j1.allowance
   [void](Real $REAL_DVPN @('grant', 'update-grant', '--grant', $g, '--allowance', "$($a0 + 1)")); Start-Sleep -Seconds 8
   $b = [long]((Real $REAL_DVPN @('grant', 'show', $g)) | ConvertFrom-Json).value.allowance

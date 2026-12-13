@@ -449,7 +449,34 @@ function Read-Args([string[]]$bools = @(), [string[]]$vals = @()) {
 }
 
 # --- who gets paid: every preview lists it ---
-$script:RENT_GRANT = 1671320L; $script:RENT_CHANNEL = 2169160L; $script:RENT_USER = 1244600L   # measured on devnet 2026-11-20
+# rent: Read-Rent asks the network (getMinimumBalanceForRentExemption) for each account size before a preview lists
+# it; if the network does not answer, these devnet 2026-11-20 amounts stay (higher than today's, so a preview never
+# asks for too little). It never fails a run. Sizes: grant 201 bytes, channel 299, user account 117.
+$script:RENT_GRANT = 1671320L; $script:RENT_CHANNEL = 2169160L; $script:RENT_USER = 1244600L
+$script:RENT_READ = $false; $script:RENT_TRIED = $false; $script:RENT_HELD = ''
+function Read-Rent {
+  if ($script:RENT_TRIED) { return }
+  $script:RENT_TRIED = $true
+  $v = @{}
+  foreach ($k in @(@('grant', 201), @('channel', 299), @('user', 117))) {
+    $j = Get-Rpc getMinimumBalanceForRentExemption "[$($k[1])]"
+    if (-not $j -or "$($j.result)" -notmatch '^[1-9][0-9]*$') { Write-Note "rent: the network gave no amount for $($k[1]) bytes; the preview uses the devnet 2026-11-20 amounts"; return }
+    $v[$k[0]] = [long]$j.result
+  }
+  $script:RENT_GRANT = $v['grant']; $script:RENT_CHANNEL = $v['channel']; $script:RENT_USER = $v['user']; $script:RENT_READ = $true
+}
+function Get-RentSource {
+  $n = "grant $RENT_GRANT, channel $RENT_CHANNEL, user account $RENT_USER lamports"
+  $s = if ($RENT_READ) { "read from the network now: $n" } else { "measured on devnet 2026-11-20 (the network did not answer): $n" }
+  if ($RENT_HELD) { $s += "; $RENT_HELD" }
+  return $s
+}
+# Get-HeldRent <account> <fallback>: the lamports an account holds now (an old account can hold the old amount)
+function Get-HeldRent([string]$addr, [long]$fallback) {
+  $l = Get-Lamports $addr
+  if ($null -ne $l -and $l -gt 0) { return [long]$l }
+  return $fallback
+}
 $script:PROGRAM_ID = if ($env:PROGRAM_ID) { $env:PROGRAM_ID } else { 'J52dyXW3a6mkatvrQct3fo6dA9vqUtcsdBt5gGqrTBXs' }
 $script:MINT = if ($env:MINT) { $env:MINT } else { 'Hen2LVP6KooGaXEvdSyCHWghsEY4gLLn7wix8z6zHFSa' }
 $script:PAYEES = New-Object System.Collections.ArrayList
@@ -465,7 +492,7 @@ function Confirm([string]$what, [string]$again) {
   if ($YES) { return }
   $o = [ordered]@{ ok = $false; needsConfirm = $true; step = $STEP; what = $what; payees = @($PAYEES); feeLamports = [long]($FEE_TX * 5000)
     feeSource = "fixed: 5000 lamports per signature, $FEE_TX transaction(s) with one signature each$(if ($FEE_NOTE) { "; $FEE_NOTE" })"
-    rentLamports = $RENT; rentSource = "measured on devnet 2026-11-20: grant $RENT_GRANT, channel $RENT_CHANNEL, user account $RENT_USER lamports" }
+    rentLamports = $RENT; rentSource = (Get-RentSource) }
   $km = Get-KeyModeProblem
   if ($km) { $o['warnings'] = @("$km; --yes refuses (insecure-key) until then") }
   $o['next'] = (Get-Carry "$again --yes")

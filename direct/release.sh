@@ -2,7 +2,7 @@
 # ─── direct/release.sh: assemble the files of one standalone release (run on a Linux box, not by users) ───
 #
 #   RELEASE_URL=<https://…/releases/download/direct-v2> LINUX=<tar.gz> WINDOWS=<zip> DARWIN=<tar.gz> \
-#     bash direct/release.sh <out dir>
+#   SOURCES=<gpl-sources.tar.gz> bash direct/release.sh <out dir>
 #
 # In: the three verified bundles (the darwin one already merged with its tools/, direct/macos/ci/merge-bundle.sh) and
 # this repository's direct/ + docs/DIRECT.md + docs/DIRECT-REFERENCE.md as committed at HEAD (never the working tree).
@@ -10,9 +10,9 @@
 # get.ps1 carry SHA256SUMS's own hash, so they accept only the files of this release. Same inputs give the same bytes.
 set -euo pipefail
 OUT=${1:?usage: release.sh <out dir>}
-: "${RELEASE_URL:?}" "${LINUX:?}" "${WINDOWS:?}" "${DARWIN:?}"
+: "${RELEASE_URL:?}" "${LINUX:?}" "${WINDOWS:?}" "${DARWIN:?}" "${SOURCES:?}"
 case "$RELEASE_URL" in https://github.com/*/releases/download/*) ;; *) echo "release: RELEASE_URL is not a GitHub release URL" >&2; exit 2 ;; esac
-for v in OUT LINUX WINDOWS DARWIN; do
+for v in OUT LINUX WINDOWS DARWIN SOURCES; do
   case "${!v}" in /*) ;; *) printf -v "$v" %s "$PWD/${!v}" ;; esac   # the script changes folder next
 done
 cd "$(dirname "$0")/.."
@@ -24,6 +24,7 @@ STAMP='2026-12-12 00:00:00 UTC'
 cp "$LINUX" "$OUT/standalone-linux-amd64.tar.gz"
 cp "$WINDOWS" "$OUT/standalone-windows-amd64.zip"
 cp "$DARWIN" "$OUT/standalone-darwin-arm64.tar.gz"
+cp "$SOURCES" "$OUT/gpl-sources.tar.gz"   # the source of the GPL programs in the bundles (direct/macos/ci/gpl-sources.sh)
 
 # the scripts an agent runs; CI files, the templates and this script stay out
 W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
@@ -41,7 +42,7 @@ tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="$STAMP" -C "$W/s" -
 (cd "$W/s" && find . -type f | LC_ALL=C sort | TZ=UTC zip -qX "$OUT/agentic-privacy-direct.zip" -@)
 
 cd "$OUT"
-sha256sum agentic-privacy-direct.tar.gz agentic-privacy-direct.zip standalone-*.tar.gz standalone-*.zip > SHA256SUMS
+sha256sum agentic-privacy-direct.tar.gz agentic-privacy-direct.zip gpl-sources.tar.gz standalone-*.tar.gz standalone-*.zip > SHA256SUMS
 SUMS=$(sha256sum SHA256SUMS | cut -d' ' -f1)
 for f in get.sh get.ps1; do
   sed -e "s|@@RELEASE@@|$RELEASE_URL|g" -e "s|@@SUMS_SHA@@|$SUMS|g" "$ROOT/direct/$f" > "$f"

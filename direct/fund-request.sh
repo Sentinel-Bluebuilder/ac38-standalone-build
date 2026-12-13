@@ -49,7 +49,9 @@ else
   DEPOSIT=$((PICK_PRICE * UNITS))
   if [ "$PICK_PRICE" -gt "$P75" ]; then ASK=$((2 * DEPOSIT)); else ASK=$((2 * P75 * UNITS)); fi
 fi
+MIN_SET=${MIN_DVPN:+1}; ESCROW_SET=${ESCROW:+1}
 MIN_DVPN=${MIN_DVPN:-$DEPOSIT}
+FIRST_BLOCK=$(( (PICK_PRICE + 9) / 10 ))   # the smallest deposit the picked node takes: its first 100 MB
 WANT_DVPN=${WANT_DVPN:-$ASK}
 echo "fund-request: minimum $MIN_DVPN base units ($(tdvpn "$MIN_DVPN") tDVPN), ask $(tdvpn "$WANT_DVPN") tDVPN" >&2
 CONNECT="${CMD_PRE}sh direct/connect.sh"   # with this run's settings: they decide the deposit that was just checked
@@ -81,22 +83,30 @@ check() {
 }
 
 if check; then
-  summary true fund-request "$CONNECT" "\"then\":\"$CONNECT --yes\",\"owner\":\"$OWNER\",\"device\":\"$DEVICE\",\"funded\":true"
+  summary true fund-request "$CONNECT" "\"then\":\"$(jstr "$(carry "$CONNECT --yes")")\",\"owner\":\"$OWNER\",\"device\":\"$DEVICE\",\"funded\":true"
   exit 0
 fi
 if [ "${ARG_wait:-0}" = 1 ]; then
   i=0
   while [ $i -lt 60 ]; do sleep 30; i=$((i + 1)); if check; then
-    summary true fund-request "$CONNECT" "\"then\":\"$CONNECT --yes\",\"owner\":\"$OWNER\",\"device\":\"$DEVICE\",\"funded\":true"; exit 0; fi
+    summary true fund-request "$CONNECT" "\"then\":\"$(jstr "$(carry "$CONNECT --yes")")\",\"owner\":\"$OWNER\",\"device\":\"$DEVICE\",\"funded\":true"; exit 0; fi
   done
 fi
 # The owner alone holds enough tDVPN and SOL for both keys: move the device's share yourself
 NEXT="${CMD_PRE}sh direct/fund-request.sh --wait"
+SMALLER=""
+# Less than a whole deposit, but enough for the picked node's first 100 MB block: that smaller deposit works now.
+# Only when you set no deposit yourself (ESCROW, MIN_DVPN), did not ask to wait, and both SOL minimums are met.
+if [ "${ARG_wait:-0}" != 1 ] && [ -z "$MIN_SET$ESCROW_SET" ] && [ "$OD" -lt "$MIN_DVPN" ] && [ "$OD" -ge "$FIRST_BLOCK" ] \
+  && [ "$OL" -ge "$MIN_OWNER_SOL" ] && [ "$DL" -ge "$MIN_DEVICE_SOL" ]; then
+  SMALLER="; that is enough for a small first deposit: ESCROW=$FIRST_BLOCK base units ($(tdvpn "$FIRST_BLOCK") tDVPN, the node's first 100 MB block)"
+  NEXT="ESCROW=$FIRST_BLOCK ${CMD_PRE}sh direct/fund-request.sh"
+fi
 if [ "$OD" -ge "$MIN_DVPN" ] && [ "$DL" -lt "$MIN_DEVICE_SOL" ] && [ "$OL" -ge $((MIN_OWNER_SOL + 20000000 + 5000)) ]; then
-  NEXT="sh direct/fund-device.sh --sol 0.02 --yes"
+  NEXT="${CMD_PRE}sh direct/fund-device.sh --sol 0.02 --yes"
   [ -z "$CMD_PRE" ] || NEXT="$NEXT && ${CMD_PRE}sh direct/fund-request.sh"
 fi
-printf '{"ok":false,"step":"fund-request","code":"not-funded","money":"none","moneyNote":"Nothing was paid.","error":"owner %s tDVPN base units + %s lamports (minimum %s + %s), device %s lamports (wants %s)","owner":"%s","device":"%s","funded":false,"next":"%s"}\n' \
-  "$OD" "$OL" "$MIN_DVPN" "$MIN_OWNER_SOL" "$DL" "$MIN_DEVICE_SOL" "$OWNER" "$DEVICE" "$NEXT"
+printf '{"ok":false,"step":"fund-request","code":"not-funded","money":"none","moneyNote":"Nothing was paid.","error":"owner %s tDVPN base units + %s lamports (minimum %s + %s), device %s lamports (wants %s)%s","owner":"%s","device":"%s","funded":false,"next":"%s"}\n' \
+  "$OD" "$OL" "$MIN_DVPN" "$MIN_OWNER_SOL" "$DL" "$MIN_DEVICE_SOL" "$(jstr "$SMALLER")" "$OWNER" "$DEVICE" "$(jstr "$(carry "$NEXT")")"
 echo "$E_OPERATOR" > "$FAIL_CODE_FILE"   # the JSON line above is the failure line
 exit "$E_OPERATOR"

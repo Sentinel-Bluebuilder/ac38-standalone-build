@@ -385,13 +385,13 @@ CMD_BASE="sh direct/$(basename "$0")"
 CMD_PRE="${NODE:+NODE=$NODE }"
 # connect.sh repeats the PROTOCOL you set (only a valid one: a bad value stops below with usage)
 case $CMD_BASE:${PROTOCOL_SET:-}:" $PROTOCOLS " in
-  *connect.sh:1:*" $PROTOCOL "*|*fund-request.sh:1:*" $PROTOCOL "*) CMD_PRE="PROTOCOL=$PROTOCOL $CMD_PRE" ;;
+  *connect.sh:1:*" $PROTOCOL "*|*fund-request.sh:1:*" $PROTOCOL "*|*fund-device.sh:1:*" $PROTOCOL "*) CMD_PRE="PROTOCOL=$PROTOCOL $CMD_PRE" ;;
 esac
 # ... and the money settings you set: a retry or the --yes after a preview must pay what was shown, not the
 # defaults (an rpc-busy retry without ESCROW would deposit a whole GB). Valid values only: a bad one stops in
 # connect.sh with usage and a next that unsets it.
 case $CMD_BASE in
-  *connect.sh|*fund-request.sh)
+  *connect.sh|*fund-request.sh|*fund-device.sh)   # fund-device only passes them on, to its next
     for cv_n in UNITS ESCROW ALLOWANCE; do
       eval "cv_v=\${$cv_n:-}"
       case $cv_v in ''|0*|*[!0-9]*) ;; *) CMD_PRE="$cv_n=$cv_v $CMD_PRE" ;; esac

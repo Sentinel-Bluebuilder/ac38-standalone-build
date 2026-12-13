@@ -2,7 +2,8 @@
 
 A stdio MCP server with no dependencies, in one file: [`server.js`](server.js). It runs the
 **installed** `devnet-dvpn` CLI (from the Devnet dVPN package for your OS) and returns the CLI's
-JSON and exit code unchanged. Solana devnet only: the tokens have no value.
+JSON and exit code unchanged. Solana devnet only: the tokens have no value. **No app installed?** It runs the standalone
+scripts instead: see ["Without the app"](#without-the-app-the-standalone-scripts-direct-backend).
 
 **Quick path (Linux; macOS / Windows install: [`AGENTS.md`](../AGENTS.md)).** Fund the address between steps 2 and 3.
 ```sh

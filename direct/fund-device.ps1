@@ -3,7 +3,7 @@
 #   powershell -NoProfile -ExecutionPolicy Bypass -File direct\fund-device.ps1                   # PREVIEW (exit 2)
 #   powershell -NoProfile -ExecutionPolicy Bypass -File direct\fund-device.ps1 --sol 0.02 --yes
 #
-# The device key pays every daemon fee and the channel rent (~0.0022 SOL per new channel; the rent comes back
+# The device key pays every daemon fee and the channel rent (about 0.0011 SOL per new channel on devnet now; the rent comes back
 # to the device when the channel closes). The upstream tools have no SOL transfer, so this script builds one
 # plain System Program transfer itself (direct\soltx.ps1, PowerShell only: base58, the message bytes and the
 # ed25519 signature; nothing is downloaded). Before signing it decodes the message from its bytes and compares

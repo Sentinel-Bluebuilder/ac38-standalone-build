@@ -15,7 +15,8 @@
 # The sends are built and signed here, like fund-device.ps1: direct\soltx.ps1 (PowerShell only) makes the
 # message, checks it against the intended send (W30) and signs it (ed25519); curl.exe sends it to the RPC.
 # --to must already hold a tDVPN token account (no-token-account otherwise, before any send).
-# Not swept: the device's user account rent (it stays with the user account).
+# The device's user account rent comes back to the device on refund's last withdraw (no channel open or waiting),
+# so step 4 sweeps it with the rest.
 $ScriptFile = $PSCommandPath; $ScriptArgs = $args; $STEP = 'close-all'
 . (Join-Path $PSScriptRoot 'lib.ps1')
 Invoke-Direct {

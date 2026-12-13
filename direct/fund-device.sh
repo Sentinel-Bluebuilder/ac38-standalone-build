@@ -35,16 +35,16 @@ OB=$(balance "$OWNER"); DB=$(balance "$DEVICE")
 [ -n "$OB" ] || fail "$E_NETWORK" rpc-unavailable "cannot read the owner balance from $NODE_RPC" "sleep 60 && $CMD" none
 echo "owner $OWNER: $OB lamports; device $DEVICE: ${DB:-?} lamports" >&2
 NEED=$((LAMPORTS + 5000))
-[ "$OB" -ge "$NEED" ] || fail "$E_OPERATOR" not-funded "the owner has $OB lamports, needs $NEED ($LAMPORTS + 5000 fee)" "sh direct/fund-request.sh" none
+[ "$OB" -ge "$NEED" ] || fail "$E_OPERATOR" not-funded "the owner has $OB lamports, needs $NEED ($LAMPORTS + 5000 fee)" "${CMD_PRE}sh direct/fund-request.sh" none
 
 payee transfer "$DEVICE" 0 "$LAMPORTS" yours owner
 fee_tx 1   # one System Program transfer, signed by the owner
 FEE_NOTE="the device is your own key; it spends this SOL on fees and rent"
-confirm "send $LAMPORTS lamports ($SOL SOL) from owner $OWNER to device $DEVICE (fee 5000 lamports)" "sh direct/fund-device.sh --sol $SOL"
+confirm "send $LAMPORTS lamports ($SOL SOL) from owner $OWNER to device $DEVICE (fee 5000 lamports)" "${CMD_PRE}sh direct/fund-device.sh --sol $SOL"
 
 # ─── build, sign, send ───
 PREVIEW_CHECK=1   # W30: the signed transfer must equal the preview's payee (to, lamports)
 sol_send "$OKF" "$OWNER" unclear "System transfer $LAMPORTS lamports $OWNER -> $DEVICE" sol "$DEVICE" "$LAMPORTS"
 SIG=$TX_SIG
 DB2=$(balance "$DEVICE")
-summary true fund-device "sh direct/connect.sh" "\"then\":\"sh direct/connect.sh --yes\",\"signature\":\"$SIG\",\"lamports\":$LAMPORTS,\"device\":\"$DEVICE\",\"deviceLamports\":${DB2:-null}"
+summary true fund-device "${CMD_PRE}sh direct/connect.sh" "\"then\":\"$(jstr "$(carry "${CMD_PRE}sh direct/connect.sh --yes")")\",\"signature\":\"$SIG\",\"lamports\":$LAMPORTS,\"device\":\"$DEVICE\",\"deviceLamports\":${DB2:-null}"

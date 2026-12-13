@@ -47,14 +47,17 @@ jobs:
             bash direct/macos/ci/merge-bundle.sh
           tar --sort=name --owner=0 --group=0 --numeric-owner --mtime='2026-12-12 00:00:00 UTC' -C "$RUNNER_TEMP/mac" -cf - . \
             | gzip -n > "$RUNNER_TEMP/standalone-darwin-arm64.tar.gz"
+          bash direct/macos/ci/gpl-sources.sh "$RUNNER_TEMP/gpl-sources.tar.gz"
       - name: build twice, the two must be identical
         run: |
           set -euo pipefail
           export RELEASE_URL="https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG"
-          export LINUX="$RUNNER_TEMP/standalone-linux-amd64.tar.gz" WINDOWS="$RUNNER_TEMP/standalone-windows-amd64.zip" DARWIN="$RUNNER_TEMP/standalone-darwin-arm64.tar.gz"
+          export LINUX="$RUNNER_TEMP/standalone-linux-amd64.tar.gz" WINDOWS="$RUNNER_TEMP/standalone-windows-amd64.zip" DARWIN="$RUNNER_TEMP/standalone-darwin-arm64.tar.gz" SOURCES="$RUNNER_TEMP/gpl-sources.tar.gz"
           bash direct/release.sh "$RUNNER_TEMP/out"; bash direct/release.sh "$RUNNER_TEMP/out2" > /dev/null
           diff -r "$RUNNER_TEMP/out" "$RUNNER_TEMP/out2" && echo 'two builds: identical'
           tar -tzf "$RUNNER_TEMP/out/agentic-privacy-direct.tar.gz"
+      - name: MCP server unit tests
+        run: node --version && node --test mcp/server.test.js
       - name: publish the prerelease
         run: |
           set -euo pipefail
