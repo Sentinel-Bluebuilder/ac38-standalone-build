@@ -26,7 +26,7 @@ set -eu
 # bfail <exit> <code> <message> <next>: the one failure line, then exit (build.sh does not load lib.sh: it needs
 # no wallet and no daemon). Message and next are JSON-escaped like lib.sh's jstr (they carry SRC / DIST / OUT, which
 # are yours: a " becomes ', a \ becomes /, a newline or tab a space), so the line stays valid JSON.
-bjs() { printf '%s' "$1" | tr '"\\\n\t' "'/  "; }
+bjs() { printf '%s' "$1" | tr '"\\\n\t\r' "'/   " | LC_ALL=C tr -d '\000-\037\177'; }
 bfail() {
   echo "error: $3" >&2
   printf '{"ok":false,"step":"build","code":"%s","money":"none","moneyNote":"Nothing was paid.","error":"%s","next":"%s"}\n' "$2" "$(bjs "$3")" "$(bjs "$4")"

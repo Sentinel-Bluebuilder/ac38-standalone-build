@@ -674,7 +674,12 @@ pv  refund-config-other  '.payees | any(.role == "refund")' FX_SUDO_MATCH=config
 pv  revoke-all-grants '(.what | contains("close grant FaultsGrantA (another device: FaultsOldDevice") and contains("close grant FaultsGrantB")) and (.payees | any(.role == "refund" and .lamports == 2 * '"$RENT_G"')) and .feeLamports >= 15000' \
     FX_MATCH='grant search' FX_OUT='[{"address":"FaultsGrantA","value":{"grantee":"FaultsOldDevice"}},{"address":"FaultsGrantB","value":{"grantee":"FaultsDevice"}}]' \
     FX_MATCH2='channel search' FX_OUT2='[]' sh direct/refund.sh --revoke
+# unstubbed: the public RPC takes about 9 getTokenAccountsByOwner calls per 10 s, and the cases above used them up
+sleep 12
 pv  payees-close-all '(.payees | map(select(.role == "transfer" and .to == $h)) | length) >= 1 and .feeLamports >= 5000'     sh direct/close-all.sh --to "$HOLDER"
+# the public RPC's 429 reply ends with \r\n, and an error text can hold \" : the last line must stay valid JSON
+fx  close-all-429-crlf   rpc-unavailable FX_CURL_TACCTS="$(printf '{"error":{"code":429,"message":"Too \\"many\\" requests"}}\r')" sh direct/close-all.sh --to "$HOLDER"
+fx  close-all-err-ctrl   rpc-unavailable FX_CURL_TACCTS="$(printf '<b>\033[31mC:\\dir \\u00 "x"\001\b</b>')" sh direct/close-all.sh --to "$HOLDER"
 # two tDVPN token accounts on the owner: the preview sends both balances and both rents
 TA1='{"pubkey":"FaultsShimTokenAccount1","account":{"owner":"TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb","lamports":2000,"data":{"parsed":{"info":{"tokenAmount":{"amount":"1000000","decimals":6}}}}}}'
 TA2='{"pubkey":"FaultsShimTokenAccount2","account":{"owner":"TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb","lamports":3000,"data":{"parsed":{"info":{"tokenAmount":{"amount":"2000000","decimals":6}}}}}}'

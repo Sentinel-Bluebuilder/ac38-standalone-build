@@ -48,7 +48,9 @@ step() {
   fail "$sx" "$sc" "$msg" "$sn" "$sm"
 }
 
-jstr() { printf '%s' "$1" | tr '"\n\t' "'  "; }
+# jstr <text>: text for inside a JSON string. Other programs' replies pass through here (the public RPC ends its
+# 429 page with \r\n), so every control character goes and a backslash is doubled; a raw one breaks the last line.
+jstr() { printf '%s' "$1" | tr '"\n\t\r' "'   " | LC_ALL=C tr -d '\000-\037\177' | sed 's/\\/\\\\/g'; }
 
 # carry <command>: when you set INSTANCE, a "next" keeps it: "sh direct/x.sh" -> "INSTANCE=<i> sh direct/x.sh"
 # (also after sudo, env -u and VAR= prefixes). Unchanged when INSTANCE was not set or the command names it already.
