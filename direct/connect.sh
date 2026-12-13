@@ -63,7 +63,11 @@ if [ -n "$ACTIVE" ]; then   # already connected: nothing to do, nothing signed (
   PROXY=$(session_proxy "$SJ")
   EXIT_IP=$(public_ip 10 "$PROXY")
   PJ=""; [ -z "$PROXY" ] || PJ="\"proxy\":\"$PROXY\","
-  summary true connect "sh direct/disconnect.sh" "$PJ\"alreadyConnected\":true,\"protocol\":\"$(printf '%s' "$SJ" | jq -r --arg p "$PROTOCOL" '.service // $p')\",\"note\":\"session $ACTIVE was already active; nothing was signed\",\"exitIp\":\"$EXIT_IP\",\"beforeIp\":\"\",\"nodeIp\":\"\",\"node\":\"$(printf '%s' "$SJ" | jq -r '.node // empty')\",\"session\":\"$ACTIVE\",\"channel\":\"$(printf '%s' "$SJ" | jq -r '.channel // empty')\""
+  plat_default_route   # the daemon's "active" is not yet a working tunnel (S35)
+  tunnel_ok "$EXIT_IP" "$(routes_node_ip)" "$PROXY" \
+    || fail "$E_OTHER" tunnel-failed "session $ACTIVE is active (public IP $EXIT_IP), but $TUN_WHY" \
+      "sh direct/disconnect.sh  # only if this run started the session" open "A deposit is open for session $ACTIVE. If this run started it: sh direct/disconnect.sh, then sh direct/refund.sh --yes closes it. One it did not start belongs to someone else: leave it."
+  summary true connect "sh direct/disconnect.sh" "$PJ\"systemWide\":$(system_wide),\"alreadyConnected\":true,\"protocol\":\"$(printf '%s' "$SJ" | jq -r --arg p "$PROTOCOL" '.service // $p')\",\"note\":\"session $ACTIVE was already active; nothing was signed\",\"exitIp\":\"$EXIT_IP\",\"beforeIp\":\"\",\"nodeIp\":\"\",\"node\":\"$(printf '%s' "$SJ" | jq -r '.node // empty')\",\"session\":\"$ACTIVE\",\"channel\":\"$(printf '%s' "$SJ" | jq -r '.channel // empty')\""
   exit 0
 fi
 
@@ -160,7 +164,7 @@ case $SSH_IP in
   *:*) SSH_WARN="your SSH client $SSH_IP uses IPv6 and gets no route of its own: this SSH session may hang once connected"; SSH_IP="" ;;
   '') ! ssh_login_open || SSH_WARN="somebody is logged in over SSH, but this run was not started from that session (no SSH_CONNECTION), so it gets no route of its own: it may hang once connected" ;;
 esac
-case $PROTOCOL in v2ray|xray) SSH_WARN="" ;; esac   # a local proxy: the default route stays
+case $(uname -s):$PROTOCOL in Linux:v2ray|Linux:xray) SSH_WARN="" ;; esac   # a local proxy: the default route stays (macOS adds tunnel routes too)
 [ -z "$SSH_WARN" ] || echo "warning: $SSH_WARN" >&2
 
 rent_now   # the rent: what the network asks now (the preview, and the notes if something fails after a signature)
@@ -225,6 +229,7 @@ for ip in "$NODE_IP" $SSH_IP; do
   echo "$ip" >> "$ROUTES"
 done
 BEFORE_IP=$(public_ip 10)
+IF_BEFORE=$(plat_route_iface 1.1.1.1) || IF_BEFORE=""   # another VPN already up must not count as this session's tunnel
 # from here a deposit may open: a stop without a JSON line reports money as unclear
 if [ -n "$CHANNEL" ]; then MONEY_STATE=refund; else MONEY_STATE=unclear; fi
 
@@ -289,15 +294,19 @@ fi
 
 # ─── 5. exit IP ───
 sleep 3
-# V2Ray / Xray make no system tunnel: the session is a local SOCKS proxy (proxy_endpoint), and only traffic sent
-# through it leaves from the node. The exit IP is then read through that proxy.
+# V2Ray / Xray: the session is a local SOCKS proxy (proxy_endpoint), and only traffic sent through it is proven to
+# leave from the node. The exit IP is then read through that proxy.
 PROXY=$(session_proxy "$(echo "$OUT" | jq -c '.session // {}')")
 case $PROXY:$PROTO_RUN in :v2ray|:xray) PROXY=$(session_proxy "$(try open dclient sessions --instance "$INSTANCE" | jq -c --arg s "$SESSION" '[.sessions[]? | select(.id == $s)][0] // {}')") ;; esac   # only the proxy protocols ask the session list
-[ -z "$PROXY" ] || echo "the session is a SOCKS proxy at $PROXY (no system tunnel): reading the exit IP through it" >&2
-EXIT_IP=$(exit_ip "$BEFORE_IP" "$PROXY")   # up to 3 reads, 5 s apart
+[ -z "$PROXY" ] || echo "the session is a SOCKS proxy at $PROXY: reading the exit IP through it" >&2
+EXIT_IP=$(exit_ip "$BEFORE_IP" "$PROXY" "$NODE_IP")   # up to 3 reads, 5 s apart
 PJ=""; [ -z "$PROXY" ] || PJ="\"proxy\":\"$PROXY\","
 if [ "$EXIT_IP" = "$BEFORE_IP" ] || [ "$EXIT_IP" = unknown ]; then
   fail "$E_OTHER" tunnel-failed "exit IP is $EXIT_IP (before: $BEFORE_IP); traffic is not going through the node${PROXY:+ (through the proxy $PROXY)} after 3 reads" \
     "sh direct/disconnect.sh && sh direct/refund.sh" open "A deposit is open in channel $CHANNEL: sh direct/disconnect.sh, then sh direct/refund.sh --yes closes it."
 fi
-summary true connect "sh direct/disconnect.sh" "\"protocol\":\"$PROTO_RUN\",$PJ\"exitIp\":\"$EXIT_IP\",\"beforeIp\":\"$BEFORE_IP\",\"nodeIp\":\"$NODE_IP\",\"node\":\"$NODE\",\"session\":\"$SESSION\",\"channel\":\"$CHANNEL\""
+tunnel_ok "$EXIT_IP" "$NODE_IP" "$PROXY" \
+  || fail "$E_OTHER" tunnel-failed "exit IP changed from $BEFORE_IP to $EXIT_IP, but $TUN_WHY ($PROTO_RUN)" \
+    "sh direct/disconnect.sh && sh direct/refund.sh" open "A deposit is open in channel $CHANNEL: sh direct/disconnect.sh, then sh direct/refund.sh --yes closes it."
+[ -z "$TUN_IF" ] || PJ="$PJ\"note\":\"exit IP $EXIT_IP is not the node's listed address $NODE_IP; traffic leaves by interface $TUN_IF\","
+summary true connect "sh direct/disconnect.sh" "\"protocol\":\"$PROTO_RUN\",\"systemWide\":$(system_wide),$PJ\"exitIp\":\"$EXIT_IP\",\"beforeIp\":\"$BEFORE_IP\",\"nodeIp\":\"$NODE_IP\",\"node\":\"$NODE\",\"session\":\"$SESSION\",\"channel\":\"$CHANNEL\""

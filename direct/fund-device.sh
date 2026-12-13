@@ -39,6 +39,7 @@ NEED=$((LAMPORTS + 5000))
 
 payee transfer "$DEVICE" 0 "$LAMPORTS" yours owner
 fee_tx 1   # one System Program transfer, signed by the owner
+[ "$YES" = 1 ] || rent_now   # the preview's rent line (S37); this transfer opens no account
 FEE_NOTE="the device is your own key; it spends this SOL on fees and rent"
 confirm "send $LAMPORTS lamports ($SOL SOL) from owner $OWNER to device $DEVICE (fee 5000 lamports)" "${CMD_PRE}sh direct/fund-device.sh --sol $SOL"
 

@@ -180,7 +180,8 @@ for a in "$@"; do
     *getSignatureStatuses*) [ -n "${FX_CURL_STATUS:-}" ] && { printf '%s\n' "$FX_CURL_STATUS"; exit 0; } ;;
     *getMinimumBalanceForRentExemption*) [ -n "${FX_CURL_RENT:-}" ] && { printf '%s\n' "$FX_CURL_RENT"; exit 0; } ;;
     *getMultipleAccounts*) [ -n "${FX_CURL_ACCTS:-}" ] && { printf '%s\n' "$FX_CURL_ACCTS"; exit 0; } ;;
-    *api.ipify.org*|*ifconfig.me*) [ -n "${FX_IPIFY:-}" ] && { printf '%s\n' "$FX_IPIFY"; exit 0; } ;;   # both IP echoes: an error page, not an IP
+    *api.ipify.org*|*ifconfig.me*) [ -n "${FX_IPIFY:-}" ] && { printf '%s\n' "$FX_IPIFY"; exit 0; }   # both IP echoes: an error page, not an IP
+      [ -z "${FX_IPIFY_SEQ:-}" ] || { "$(dirname "$0")/fx-next" ipify "$FX_IPIFY_SEQ"; exit 0; } ;;
   esac
 done
 exec /usr/bin/curl "$@"
@@ -213,7 +214,36 @@ if [ -n "${FX_TAMPER:-}" ] && [ "$rc" = 0 ]; then
 fi
 exit $rc
 EOF
+# fx-next <counter> "<w1> <w2> …": the next word at each call in one case, then the last one again
+cat > "$FX/bin/fx-next" <<'EOF'
+#!/bin/sh
+c=$(dirname "$0")/../$1-n; n=$(cat "$c" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$c"
+set -- $2
+[ "$n" -le "$#" ] || n=$#
+shift $((n - 1)); echo "$1"
+EOF
+# FX_IFACE="<name> …": the interface the system says public traffic uses, one word per read (real = ask the system,
+# none = the route cannot be read). Linux asks `ip route get <ip>`, macOS `route -n get <ip>`.
+REAL_IP=$(command -v ip) || REAL_IP=""
+[ -z "$REAL_IP" ] || cat > "$FX/bin/ip" <<EOF
+#!/bin/sh
+case "\$*" in "route get "*) if [ -n "\${FX_IFACE:-}" ]; then
+  w=\$("$FX/bin/fx-next" iface "\$FX_IFACE")
+  case \$w in real) ;; none) echo 'RTNETLINK answers: Network is unreachable' >&2; exit 2 ;; *) echo "\$3 dev \$w uid 0"; exit 0 ;; esac
+fi ;; esac
+exec $REAL_IP "\$@"
+EOF
+REAL_ROUTE=$(command -v route) || REAL_ROUTE=""
+[ -z "$REAL_ROUTE" ] || cat > "$FX/bin/route" <<EOF
+#!/bin/sh
+case "\$*" in "-n get default") ;; "-n get 1.1.1.1") if [ -n "\${FX_IFACE:-}" ]; then
+  w=\$("$FX/bin/fx-next" iface "\$FX_IFACE")
+  case \$w in real) ;; none) echo 'route: writing to routing socket: not in table' >&2; exit 1 ;; *) echo "  interface: \$w"; exit 0 ;; esac
+fi ;; esac
+exec $REAL_ROUTE "\$@"
+EOF
 chmod +x "$FX/bin/"*
+fx_reset() { rm -f "$FX/ipify-n" "$FX/iface-n"; }   # each case starts its word lists from the first word
 mkdir -p "$FX/nojq"
 for f in /usr/bin/* /usr/local/bin/* /bin/*; do
   b=$(basename "$f"); [ "$b" = jq ] || [ -e "$FX/nojq/$b" ] || ln -s "$f" "$FX/nojq/$b"
@@ -286,13 +316,13 @@ check() {
 # fx <case> <want code> [VAR=value ...] <command ...>: run with the shims, check the last JSON line
 fx() {
   name=$1; want=$2; shift 2
-  out=$(env PATH="$FX/bin:$PATH" "$@" 2>"$FX/$name.err" </dev/null); rc=$?
+  fx_reset; out=$(env PATH="$FX/bin:$PATH" "$@" 2>"$FX/$name.err" </dev/null); rc=$?
   check "$name" "$want" "$rc" "$(printf '%s\n' "$out" | tail -1)"
 }
 # ok_case <case> <want exit> <stderr must contain> [VAR=value ...] <command ...>: a case that must not fail
 ok_case() {
   name=$1; wx=$2; grepfor=$3; shift 3
-  out=$(env PATH="$FX/bin:$PATH" "$@" 2>"$FX/$name.err" </dev/null); rc=$?
+  fx_reset; out=$(env PATH="$FX/bin:$PATH" "$@" 2>"$FX/$name.err" </dev/null); rc=$?
   why=""
   [ "$rc" = "$wx" ] || why="$why exit=$rc(want $wx);"
   [ -z "$grepfor" ] || grep -q "$grepfor" "$FX/$name.err" || why="$why stderr lacks '$grepfor';"
@@ -305,7 +335,7 @@ ok_case() {
 # sj <case> <jq test> [VAR=value ...] <command ...>: a look-only answer (exit 0) that passes its schema and the jq test
 sj() {
   name=$1; test=$2; shift 2
-  out=$(env PATH="$FX/bin:$PATH" "$@" 2>"$FX/$name.err" </dev/null); rc=$?
+  fx_reset; out=$(env PATH="$FX/bin:$PATH" "$@" 2>"$FX/$name.err" </dev/null); rc=$?
   last=$(printf '%s\n' "$out" | tail -1); why=""
   [ "$rc" = 0 ] || why="$why exit=$rc(want 0);"
   sv=$(python3 -I direct/schema/validate.py "$last" 2>&1) || why="$why schema: $sv;"
@@ -317,7 +347,7 @@ sj() {
 # jq test on its payees, feeLamports and rentLamports (S6: every preview names who gets paid)
 pv() {
   name=$1; test=$2; shift 2
-  out=$(env PATH="$FX/bin:$PATH" "$@" 2>"$FX/$name.err" </dev/null); rc=$?
+  fx_reset; out=$(env PATH="$FX/bin:$PATH" "$@" 2>"$FX/$name.err" </dev/null); rc=$?
   last=$(printf '%s\n' "$out" | tail -1); why=""
   [ "$rc" = 2 ] || why="$why exit=$rc(want 2);"
   sv=$(python3 -I direct/schema/validate.py "$last" 2>&1) || why="$why schema: $sv;"
@@ -461,6 +491,12 @@ g1() { # g1 <case> <owner tDVPN base units> <next must contain> [VAR=value ...]
 g1  fundreq-small-first  "$G1_MID"   "ESCROW=$G1_BLK "
 case $g1_x in *"NODE=$NODE_OK "*"sh direct/fund-request.sh") PASS=$((PASS + 1)); v=PASS ;; *) FAILN=$((FAILN + 1)); v="FAIL: next=$g1_x" ;; esac
 printf '%-22s keeps NODE, no --wait | %s\n' fundreq-small-first-rest "$v" | tee -a "$LOG"
+# S36: the same on a new install: the device has 0 SOL and the owner can cover it: small deposit, then fund-device
+G1_DEV=$(fx_plat 'device_address' 2>/dev/null) || G1_DEV=""
+[ -n "$G1_DEV" ] || echo "fundreq-small-nosol: the device address could not be read; the case will fail" >&2
+g1  fundreq-small-nosol  "$G1_MID"   "ESCROW=$G1_BLK " FX_MATCH2="wallet balance --owner ${G1_DEV:-unread}" FX_OUT2='{"dvpn_base_units":0,"lamports":0}'
+g1  fundreq-small-chain  "$G1_MID"   "sh direct/fund-device.sh --sol 0.02 --yes" ESCROW="$G1_BLK" FX_MATCH2="wallet balance --owner ${G1_DEV:-unread}" FX_OUT2='{"dvpn_base_units":0,"lamports":0}'
+g1  fundreq-nosol-poor   "$G1_MID"   "--wait" FX_OUT="{\"dvpn_base_units\":$G1_MID,\"lamports\":6000000}" FX_MATCH2="wallet balance --owner ${G1_DEV:-unread}" FX_OUT2='{"dvpn_base_units":0,"lamports":0}'
 g1  fundreq-below-block  "$((G1_BLK - 1))" "--wait"
 g1  fundreq-small-min    "$G1_MID"   "--wait" MIN_DVPN="$P_OK"
 g1  fundreq-small-escrow "$G1_BLK"   "ESCROW=$P_OK " ESCROW="$P_OK"
@@ -660,6 +696,7 @@ pv  cap-room-one       '.what | contains("6 tDVPN = room for 1 deposit of 5 tDVP
 pv  cap-room-default   '.what | contains("tDVPN = 10 deposits at this price")' ESCROW=5000000 FX_MATCH='grant search' FX_OUT='[]' sh direct/connect.sh
 pv  grant-cap-default '(.payees | map(select(.role == "deposit"))[0].baseUnits) as $e | (if $e == null then (.what | test("open grant cap [0-9]+ \\+ delegate [0-9]+ base units")) else (.what | contains("open grant cap \($e * 10) + delegate \($e * 10) base units")) end) and (.payees | any(.role == "rent" and .lamports == '"$RENT_G"'))' \
     FX_MATCH='grant search' FX_OUT='[]' sh direct/connect.sh
+pv  fund-device-rent     '.rentLamports == 0 and (.rentSource | startswith("read from the network now: grant '"$RENT_G"'"))' sh direct/fund-device.sh --sol 0.001
 pv  payees-fund-dev  '.payees == [.payees[0]] and .payees[0].role == "transfer" and .payees[0].payer == "owner" and .payees[0].lamports == 1000000 and .feeLamports == 5000 and .rentLamports == 0'     sh direct/fund-device.sh --sol 0.001
 CH_OPEN="2$(printf "%042d" 0 | tr 0 1)"; CH_DUE="3$(printf "%042d" 0 | tr 0 1)"   # synthetic channels, built at run time
 FX_REFUND_CH="[{\"address\":\"$CH_OPEN\",\"value\":{\"status\":0,\"escrow\":2000,\"redeemed\":0,\"close_started_at\":0}},{\"address\":\"$CH_DUE\",\"value\":{\"status\":1,\"escrow\":1000000,\"redeemed\":12,\"close_started_at\":1}}]"
@@ -687,7 +724,10 @@ pv  close-all-2-accounts '.payees | any(.role == "transfer" and .to == $h and .b
     FX_CURL_TACCTS="{\"result\":{\"value\":[$TA1,$TA2]}}" sh direct/close-all.sh --to "$HOLDER"
 
 # ─── sessions + tunnel ───
-ok_case already-connected 0 '' FX_MATCH='client sessions' FX_OUT="{\"sessions\":[{\"id\":\"fx-1\",\"status\":\"active\",\"node\":\"$NO_TA\",\"channel\":\"$NO_TA\"}]}" sh direct/connect.sh   # connect while connected: ok, alreadyConnected
+ok_case already-connected 0 '' FX_IFACE=fx-tun9 FX_IPIFY=203.0.113.9 FX_MATCH='client sessions' FX_OUT="{\"sessions\":[{\"id\":\"fx-1\",\"status\":\"active\",\"node\":\"$NO_TA\",\"channel\":\"$NO_TA\"}]}" sh direct/connect.sh   # connect while connected: ok, alreadyConnected
+# S35: the daemon says active, but traffic leaves by the normal interface: tunnel-failed, never "connected"
+fx  already-no-tunnel    tunnel-failed FX_IPIFY=203.0.113.9 FX_MATCH='client sessions' FX_OUT="{\"sessions\":[{\"id\":\"fx-1\",\"status\":\"active\",\"node\":\"$NO_TA\",\"channel\":\"$NO_TA\"}]}" sh direct/connect.sh
+fx  status-no-tunnel     tunnel-failed FX_IPIFY=203.0.113.9 FX_MATCH='client sessions' FX_OUT='{"sessions":[{"id":"fx-1","status":"active","node":"N1","service":"wireguard","channel":"C1"}]}' sh direct/status.sh
 fx  session-active-refd  session-active FX_MATCH='client sessions' FX_OUT='{"sessions":[{"id":"fx-1","status":"active"}]}' sh direct/refund.sh
 # K13 class: session-active never tells an agent to end a session it may not own; it says look first (status.sh)
 nx=$(printf '%s\n' "$out" | tail -1 | jq -r '.next // empty' 2>/dev/null)
@@ -697,16 +737,59 @@ printf '%-22s next=%s | %s\n' session-active-look "$nx" "$v" | tee -a "$LOG"
 sj  status-none      '.connected == false and .next == null and .session == null and .exitIp == null' FX_MATCH='client sessions' FX_OUT='{"sessions":[]}' sh direct/status.sh
 sj  status-ended     '.connected == false and .next == null' FX_MATCH='client sessions' FX_OUT='{"sessions":[{"id":"fx-0","status":"ended","node":"N0"}]}' sh direct/status.sh
 sj  status-connected '.connected == true and .session == "fx-1" and .node == "FaultsNode1" and .protocol == "wireguard" and .channel == "FaultsChan1" and .exitIp == "203.0.113.9" and (.next | startswith("sh direct/disconnect.sh  # only if this run started"))' \
-    FX_MATCH='client sessions' FX_IPIFY=203.0.113.9 FX_OUT='{"sessions":[{"id":"fx-0","status":"ended"},{"id":"fx-1","status":"active","node":"FaultsNode1","service":"wireguard","channel":"FaultsChan1"}]}' sh direct/status.sh
-sj  status-ip-page   '.connected == true and .exitIp == null' FX_MATCH='client sessions' FX_IPIFY='<html>"rate limited"</html>' FX_OUT='{"sessions":[{"id":"fx-1","status":"active","node":"N1","service":"v2ray","channel":"C1"}]}' sh direct/status.sh
+    FX_IFACE=fx-tun9 FX_MATCH='client sessions' FX_IPIFY=203.0.113.9 FX_OUT='{"sessions":[{"id":"fx-0","status":"ended"},{"id":"fx-1","status":"active","node":"FaultsNode1","service":"wireguard","channel":"FaultsChan1"}]}' sh direct/status.sh
+sj  status-ip-page   '.connected == true and .exitIp == null' FX_IFACE=fx-tun9 FX_MATCH='client sessions' FX_IPIFY='<html>"rate limited"</html>' FX_OUT='{"sessions":[{"id":"fx-1","status":"active","node":"N1","service":"v2ray","channel":"C1"}]}' sh direct/status.sh
 ok_case help-status      0 ''         sh direct/status.sh --help
 fx  usage-status-flag    usage        sh direct/status.sh --yes   # look only: even --yes is refused (there is nothing to confirm)
-fx  tunnel-failed        tunnel-failed FX_START_OUT='{"session":{"id":"fx-s","channel":"FaultsShimChannel"}}' sh direct/connect.sh --yes
+fx  tunnel-failed        tunnel-failed FX_IPIFY=203.0.113.7 FX_START_OUT='{"session":{"id":"fx-s","channel":"FaultsShimChannel"}}' sh direct/connect.sh --yes
 # tunnel-failed only after 3 exit-IP reads (a slow tunnel or one throttled read must not leave a deposit open)
 n=$(awk '/exit IP read [12] of 3/ { c++ } END { print c + 0 }' "$FX/tunnel-failed.err")
 if [ "$n" = 2 ]; then PASS=$((PASS + 1)); v=PASS; else FAILN=$((FAILN + 1)); v="FAIL: $n retry lines, want 2"; fi
 printf '%-22s %s retry lines | %s\n' exit-ip-retries "$n" "$v" | tee -a "$LOG"
 ok_case tunnel-cleanup   0 ''         sh direct/disconnect.sh
+# S35: a public IP that changes is not a tunnel. Start is shimmed (no session, no deposit); each case cleans its routes.
+SHIM_START='{"session":{"id":"fx-s","channel":"FaultsShimChannel","service":"wireguard"}}'
+ROT='203.0.113.7 203.0.113.8 203.0.113.9 203.0.113.10'   # before, then 3 reads: a NAT pool
+# rot <case> <error must contain>: the fx case just run read 3 times and its error says why
+rot() {
+  n=$(awk '/exit IP read [12] of 3: .*, but / { c++ } END { print c + 0 }' "$FX/$1.err")
+  e=$(printf '%s\n' "$out" | tail -1 | jq -r '.error // empty' 2>/dev/null)
+  case $n:$e in 2:"exit IP changed from 203.0.113.7 to 203.0.113.10, but $2"*) PASS=$((PASS + 1)); v=PASS ;; *) FAILN=$((FAILN + 1)); v="FAIL: $n retry lines, error=$e" ;; esac
+  printf '%-22s %s retry lines, the error says why | %s\n' "$1-why" "$n" "$v" | tee -a "$LOG"
+  env PATH="$FX/bin:$PATH" sh direct/disconnect.sh >/dev/null 2>"$FX/$1-clean.err" || echo "$1: cleanup failed: $(tail -1 "$FX/$1-clean.err")" >&2
+}
+fx  rotate-no-tunnel     tunnel-failed FX_IPIFY_SEQ="$ROT" FX_START_OUT="$SHIM_START" sh direct/connect.sh --yes
+rot rotate-no-tunnel 'traffic still leaves by the normal interface '
+fx  rotate-route-unread  tunnel-failed FX_IFACE='real none' FX_IPIFY_SEQ="$ROT" FX_START_OUT="$SHIM_START" sh direct/connect.sh --yes
+rot rotate-route-unread 'the route to 1.1.1.1 cannot be read'
+fx  rotate-other-vpn     tunnel-failed FX_IFACE=fx-vpn7 FX_IPIFY_SEQ="$ROT" FX_START_OUT="$SHIM_START" sh direct/connect.sh --yes
+rot rotate-other-vpn 'traffic still leaves by the normal interface fx-vpn7'
+NODE_OK_HOST=$($REAL_DVPN node show "$NODE_OK" 2>/dev/null | jq -r '.value.uri // empty' | sed -e 's#^https://##' -e 's#:[0-9]*$##' -e 's#/.*##')
+NODE_OK_IP=$(fx_plat "plat_resolve_ipv4 '$NODE_OK_HOST'") || NODE_OK_IP=""
+sj  exit-node-ip         '.exitIp == .nodeIp and (has("note") | not)' NODE="$NODE_OK" FX_IFACE=none FX_IPIFY_SEQ="203.0.113.7 ${NODE_OK_IP:-node-ip-not-resolved}" FX_START_OUT="$SHIM_START" sh direct/connect.sh --yes
+ok_case exit-node-clean  0 ''         sh direct/disconnect.sh
+OTHER='.exitIp == "203.0.113.8" and (.note | startswith("exit IP 203.0.113.8 is not the node") and endswith("traffic leaves by interface fx-tun9")) and .systemWide == true'
+sj  exit-other-tunnel    "$OTHER" FX_IFACE='real fx-tun9' FX_IPIFY_SEQ='203.0.113.7 203.0.113.8' FX_START_OUT="$SHIM_START" sh direct/connect.sh --yes
+ok_case exit-other-clean 0 ''         sh direct/disconnect.sh
+# the tunnel comes up after the first read: no failure with a deposit open
+sj  exit-late-tunnel     "$OTHER" FX_IFACE='real real fx-tun9' FX_IPIFY_SEQ='203.0.113.7 203.0.113.8' FX_START_OUT="$SHIM_START" sh direct/connect.sh --yes
+ok_case exit-late-clean  0 ''         sh direct/disconnect.sh
+# S38: a SOCKS session: systemWide says whether the rest of the box's traffic goes through it too (Linux no, macOS yes)
+SHIM_PROXY='{"session":{"id":"fx-s","channel":"FaultsShimChannel","service":"v2ray","proxy_endpoint":"127.0.0.1:1080"}}'
+sj  exit-proxy-only      '.systemWide == false and .proxy == "127.0.0.1:1080" and (has("note") | not)' PROTOCOL=v2ray MAX_PRICE=500 FX_IFACE=fx-eth0 FX_IPIFY_SEQ='203.0.113.7 203.0.113.8' FX_START_OUT="$SHIM_PROXY" sh direct/connect.sh --yes
+ok_case proxy-only-clean 0 ''         sh direct/disconnect.sh
+sj  exit-proxy-wide      '.systemWide == true and .proxy == "127.0.0.1:1080"' PROTOCOL=v2ray MAX_PRICE=500 FX_IFACE='real fx-tun9' FX_IPIFY_SEQ='203.0.113.7 203.0.113.8' FX_START_OUT="$SHIM_PROXY" sh direct/connect.sh --yes
+ok_case proxy-wide-clean 0 ''         sh direct/disconnect.sh
+# the SSH warning: off for a Linux proxy session, on for a tunnel protocol and for V2Ray on macOS
+for w in Linux:v2ray:0 Linux:wireguard:1 Darwin:v2ray:1; do
+  wo=${w%%:*}; wp=${w#*:}; ww=${wp#*:}; wp=${wp%%:*}
+  [ "$wo" = "$OS_NAME" ] || continue   # each OS checks its own rows
+  fx_reset
+  env PATH="$FX/bin:$PATH" SSH_CONNECTION='2001:db8::1 5000 2001:db8::2 22' PROTOCOL="$wp" MAX_PRICE=500 sh direct/connect.sh >"$FX/sshw.out" 2>"$FX/sshw.err" </dev/null || :
+  n=$(awk '/warning: your SSH client/ { c++ } END { print c + 0 }' "$FX/sshw.err")
+  if [ "$n" = "$ww" ]; then PASS=$((PASS + 1)); v=PASS; else FAILN=$((FAILN + 1)); v="FAIL: $n warnings, want $ww"; fi
+  printf '%-22s %s warning lines on %s | %s\n' "ssh-warn-$wp" "$n" "$wo" "$v" | tee -a "$LOG"
+done
 # a node that lists several protocols picks one itself: a session on another protocol is protocol-mismatch (money open)
 fx  protocol-mismatch    protocol-mismatch FX_START_OUT='{"session":{"id":"fx-s","channel":"FaultsShimChannel","service":"v2ray"}}' sh direct/connect.sh --yes
 ok_case mismatch-cleanup 0 ''         sh direct/disconnect.sh
@@ -721,11 +804,16 @@ if [ "$rc" = 2 ] && [ "$to" = "$NODE_OK" ]; then PASS=$((PASS + 1)); v=PASS; els
 printf '%-22s deposit to=%s | %s\n' pick-single-protocol "$to" "$v" | tee -a "$LOG"
 
 # ─── kill and rerun: a connect killed mid-step still ends with a coded JSON line; a rerun is clean ───
-env PATH="$FX/bin:$PATH" FX_START_ERR="$E429" sh direct/connect.sh --yes >"$FX/kill.out" 2>"$FX/kill.err" </dev/null &
+# no open channel (shimmed): with one, connect starts on it and there is no 30 s wait to be killed in
+env PATH="$FX/bin:$PATH" FX_START_ERR="$E429" FX_MATCH='channel search' FX_OUT='[]' sh direct/connect.sh --yes >"$FX/kill.out" 2>"$FX/kill.err" </dev/null &
 kp=$!
 i=0; while [ $i -lt 60 ] && ! grep -q 'RPC busy (429) on client start' "$FX/kill.err" 2>/dev/null; do sleep 1; i=$((i + 1)); done
+kill -0 "$kp" 2>/dev/null || echo "kill-mid-connect: connect ended before it could be killed: $(tail -1 "$FX/kill.out")" >&2
 kill -TERM "$kp"; wait "$kp"; rc=$?
 check kill-mid-connect   interrupted "$rc" "$(tail -1 "$FX/kill.out")"
+e=$(tail -1 "$FX/kill.out" | jq -r '.error // empty' 2>/dev/null)
+case $e in *"during: "*"client start"*) PASS=$((PASS + 1)); v=PASS ;; *) FAILN=$((FAILN + 1)); v="FAIL: error=$e" ;; esac
+printf '%-22s the error names the interrupted step, not the cleanup | %s\n' kill-names-step "$v" | tee -a "$LOG"
 ok_case rerun-after-kill 2 'market: '   sh direct/connect.sh
 ok_case rerun-disconnect 0 ''           sh direct/disconnect.sh
 # audit B26: ipify answering a page (rate limit) must give ip "unknown" and valid JSON, never the page in the line

@@ -188,6 +188,8 @@ plat_route_add_cmd() { printf 'sudo route -n add -host %s %s' "$1" "$GW"; }
 # plat_route_del IP: drop our host route; 1 when there was none
 plat_route_del() { run sudo route -n delete -host "$1" >&2; }
 plat_route_show_cmd() { printf 'route -n get default'; }
+# plat_route_iface IP: the interface traffic to that address uses now; empty when unreadable
+plat_route_iface() { route -n get "$1" 2>/dev/null | awk '$1 == "interface:" { print $2; exit }'; }
 
 # plat_tunnel_up: 0 = a VPN tunnel is still up. Linux checks the dvpn-<instance> link instead. Either sign counts:
 #   - a full-tunnel route on utun (wg-quick / awg-quick add 0/1 + 128.0/1; some clients a utun default);

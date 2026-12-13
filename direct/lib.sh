@@ -64,7 +64,7 @@ carry() {
 # public_ip [seconds] [socks host:port]: the IPv4 traffic leaves from, or "unknown". api.ipify.org first; when it
 # gives no address (down, rate-limited, an error page), ifconfig.me once. Only a dotted IPv4 is taken: a page is
 # never an address (connect.sh compares it, and it goes into JSON raw). With a SOCKS endpoint (a V2Ray / Xray
-# session: no system tunnel, a local proxy only) both are read through that proxy.
+# session: a local proxy; on Linux no system tunnel at all) both are read through that proxy.
 public_ip() {
   for pi_url in https://api.ipify.org https://ifconfig.me/ip; do
     if [ -n "${2:-}" ]; then
@@ -77,16 +77,48 @@ public_ip() {
   done
   echo unknown
 }
-# exit_ip <before> [socks host:port]: the exit IP after a session starts. Up to 3 reads, 5 s apart, until one gives
-# an address other than <before>: a tunnel or proxy that needs a few more seconds, or one throttled read, must not
-# end as tunnel-failed with a deposit open. Prints the last read (unknown or <before> after 3 failed reads).
+# tunnel_ok <exit ip> <node ip> [socks host:port]: 0 = this box's traffic goes through the session (S35). A changed
+# public IP alone proves nothing: behind a NAT pool it changes without a tunnel. Proof is one of: the read went
+# through the session's SOCKS proxy; the exit IP is the node's own address; the system sends public traffic by another
+# interface than the normal one. Normal = DEV (plat_default_route) or IF_BEFORE, the interface before client start (a
+# VPN that was already up). Sets TUN_IF (the interface read) and, on 1, TUN_WHY.
+tunnel_ok() {
+  TUN_IF=""; TUN_WHY=""
+  [ -z "${3:-}" ] || return 0
+  if [ -n "$2" ] && [ "$1" = "$2" ]; then return 0; fi
+  TUN_IF=$(plat_route_iface 1.1.1.1) || TUN_IF=""
+  if [ -z "$TUN_IF" ] || [ -z "${DEV:-}" ]; then
+    TUN_WHY="the route to 1.1.1.1 cannot be read; it is not proven that traffic goes through the node"; return 1
+  fi
+  if [ "$TUN_IF" = "$DEV" ] || [ "$TUN_IF" = "${IF_BEFORE:-}" ]; then
+    TUN_WHY="traffic still leaves by the normal interface $TUN_IF; it is not going through the node"; return 1
+  fi
+}
+# system_wide: true = all public traffic of this box leaves by another interface than the normal one, not only what is
+# sent through a session's SOCKS proxy (S38: V2Ray / Xray are proxy-only on Linux, system-wide on macOS); else false
+system_wide() {
+  sw_if=$(plat_route_iface 1.1.1.1) || sw_if=""
+  if [ -n "$sw_if" ] && [ -n "${DEV:-}" ] && [ "$sw_if" != "$DEV" ] && [ "$sw_if" != "${IF_BEFORE:-}" ]; then echo true; else echo false; fi
+}
+# routes_node_ip: the node IP of this instance's last connect (the first route connect.sh saved), empty when none
+routes_node_ip() {
+  rn_f=${XDG_CACHE_HOME:-$HOME/.cache}/sentinel-direct/routes-$INSTANCE
+  if [ -f "$rn_f" ]; then head -n 1 "$rn_f"; fi
+}
+
+# exit_ip <before> [socks host:port] [node ip]: the exit IP after a session starts. Up to 3 reads, 5 s apart, until
+# one gives an address other than <before> that tunnel_ok accepts: a tunnel or proxy that needs a few more seconds, or
+# one throttled read, must not end as tunnel-failed with a deposit open. Prints the last read; the caller checks it.
 exit_ip() {
   ei_n=1
   while :; do
-    ei_ip=$(public_ip 10 "${2:-}")
-    if [ "$ei_ip" != unknown ] && [ "$ei_ip" != "$1" ]; then break; fi
+    ei_ip=$(public_ip 10 "${2:-}"); ei_why=""
+    if [ "$ei_ip" != unknown ] && [ "$ei_ip" != "$1" ]; then
+      if tunnel_ok "$ei_ip" "${3:-}" "${2:-}"; then break; fi
+      ei_why=", but $TUN_WHY"
+    fi
     [ "$ei_n" -lt 3 ] || break
-    echo "exit IP read $ei_n of 3: $ei_ip (before: $1); reading again in 5 s" >&2
+    echo "exit IP read $ei_n of 3: $ei_ip (before: $1)$ei_why; reading again in 5 s" >&2
     sleep 5; ei_n=$((ei_n + 1))
   done
   printf '%s\n' "$ei_ip"
@@ -119,9 +151,9 @@ trap 'on_exit $?' EXIT
 # ends with one, coded: interrupted (killed: run the same command again) or unknown (a raw stop)
 on_exit() {
   rc=$1
+  last=$(cat "$LAST_RUN_FILE" 2>/dev/null) || last=""   # before the cleanup, which runs commands of its own
   eval "$EXIT_EXTRA"
   if [ "$rc" != 0 ] && [ ! -s "$FAIL_CODE_FILE" ]; then
-    last=$(cat "$LAST_RUN_FILE" 2>/dev/null)
     case $MONEY_STATE in none) nx="grep -n -A14 'If something fails' docs/DIRECT-REFERENCE.md" ;; *) nx="sh direct/refund.sh" ;; esac
     case $rc in
       130|143) code=interrupted; msg="stopped by a signal (exit $rc) during: ${last:-start}"; nx="$CMD" ;;
@@ -325,6 +357,8 @@ plat_default_route() {   # sets GW and DEV (empty when there is no default route
   DEV=$(ip route show default 2>/dev/null | awk '{print $5; exit}') || DEV=""
 }
 plat_route_show_cmd() { printf 'ip route show default'; }
+# plat_route_iface <ip>: the interface traffic to that address uses now (policy rules included); empty when unreadable
+plat_route_iface() { ip route get "$1" 2>/dev/null | awk '{ for (i = 1; i < NF; i++) if ($i == "dev") { print $(i + 1); exit } }'; }
 plat_route_add() { run sudo ip route replace "$1/32" via "$GW" dev "$DEV"; }   # after plat_default_route
 plat_route_add_cmd() { printf 'sudo ip route replace %s/32 via %s dev %s' "$1" "$GW" "$DEV"; }
 plat_route_del() { run sudo ip route del "$1/32"; }

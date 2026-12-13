@@ -96,9 +96,10 @@ fi
 NEXT="${CMD_PRE}sh direct/fund-request.sh --wait"
 SMALLER=""
 # Less than a whole deposit, but enough for the picked node's first 100 MB block: that smaller deposit works now.
-# Only when you set no deposit yourself (ESCROW, MIN_DVPN), did not ask to wait, and both SOL minimums are met.
+# Only when you set no deposit yourself (ESCROW, MIN_DVPN), did not ask to wait, and the SOL is there: both minimums
+# met, or the device is short (a new install: 0) and the owner can cover its share (S36: that run's next is fund-device.sh).
 if [ "${ARG_wait:-0}" != 1 ] && [ -z "$MIN_SET$ESCROW_SET" ] && [ "$OD" -lt "$MIN_DVPN" ] && [ "$OD" -ge "$FIRST_BLOCK" ] \
-  && [ "$OL" -ge "$MIN_OWNER_SOL" ] && [ "$DL" -ge "$MIN_DEVICE_SOL" ]; then
+  && [ "$OL" -ge "$MIN_OWNER_SOL" ] && { [ "$DL" -ge "$MIN_DEVICE_SOL" ] || [ "$OL" -ge $((MIN_OWNER_SOL + 20000000 + 5000)) ]; }; then
   SMALLER="; that is enough for a small first deposit: ESCROW=$FIRST_BLOCK base units ($(tdvpn "$FIRST_BLOCK") tDVPN, the node's first 100 MB block)"
   NEXT="ESCROW=$FIRST_BLOCK ${CMD_PRE}sh direct/fund-request.sh"
 fi
