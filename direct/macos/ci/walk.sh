@@ -237,6 +237,10 @@ if [ "$RC" = 0 ] && [ "$MODE" = checks ]; then
       if [ $m = 1 ]; then [ "$RC" != 4 ] || SUPERSEDED="$SUPERSEDED$N "; fi
     done
     chmod 600 "$HOME/.sentinel-dvpn/keys/owner.json"
+    # back to this key's owner (the running daemon keeps what it read), then connect.sh killed around a 429
+    sudo sed -i '' "s/^\(owner[ ]*=[ ]*['\"]\)$DEV_ADDR/\1$OWN_ADDR/" "$OWN_FILE"
+    step kill-test 0 env EV="$EV" DEVICE="$DEV_ADDR" bash direct/macos/ci/kill-test.sh
+    step ip-rotation 0 bash direct/macos/ci/ip-rotation.sh
     step same-daemon 0 same_daemon "checks"
     # negative control: one changed byte in a wanted hash must be refused
     cp "$WANT_SUMS" "$WANT_SUMS.ok"; sed '1s/^.\{8\}/00000000/' "$WANT_SUMS.ok" > "$WANT_SUMS"
