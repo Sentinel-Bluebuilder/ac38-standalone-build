@@ -475,6 +475,34 @@ for ($di = 0; $di -lt $dear.Count; $di++) {
   $dp = ([decimal][long]$dear[$di].value.channel_price_per_gb / 1000000).ToString('0.######', [Globalization.CultureInfo]::InvariantCulture)
   if (Test-MinIsPick fundreq-min-node @{ NODE = [string]$dear[$di].address; MAX_PRICE = $dp } ($di -eq $dear.Count - 1)) { Log "    fundreq-min-node ran at $dp tDVPN/GB (node $($di + 1) of $($dear.Count))"; break }
 }
+# less than one GB but at least the first 100 MB block (fake balances, fake single-protocol nodes at 50 tDVPN/GB:
+# block 5 tDVPN): next is a smaller ESCROW, not a wait. Below one block, or with --wait / MIN_DVPN / ESCROW: a wait
+$fxOne = '[{"address":"FaultsShimNode","value":{"protocols":1,"channel_price_per_gb":50000000}}]'
+function Get-SmallFirst([string]$name, [long]$od, [hashtable]$more, [string[]]$a = @()) {
+  $e = $plain.Clone(); foreach ($k in $more.Keys) { $e[$k] = $more[$k] }
+  $e.FX_MATCH = 'wallet balance'; $e.FX_OUT = "{`"dvpn_base_units`":$od,`"lamports`":900000000}"; $e.FX_MATCH2 = 'node search'; $e.FX_OUT2 = $fxOne
+  return (Fx $name not-funded $e fund-request $a)
+}
+$r = Get-SmallFirst fundreq-small-first 6000000 @{ NODE = ''; MAX_PRICE = '60' }
+$nx = [string](Read-Field $r.last next)
+Add-Result fundreq-small-first-next $(if ($nx -match "^\`$env:ESCROW='5000000'; .*fund-request\.ps1`$" -and $nx.Contains("`$env:MAX_PRICE='60'") -and (Read-Field $r.last error) -match 'small first deposit') { '' } else { " next=$nx;" }) $nx
+foreach ($w in @('fundreq-below-block', 4000000, @{}), @('fundreq-small-min', 6000000, @{ MIN_DVPN = '50000000' }), @('fundreq-small-escrow', 6000000, @{ ESCROW = '50000000' })) {
+  $r = Get-SmallFirst $w[0] $w[1] $w[2]
+  $nx = [string](Read-Field $r.last next)
+  Add-Result "$($w[0])-next" $(if ($nx -match 'fund-request\.ps1 --wait$' -and $nx -notmatch "ESCROW='5000000'") { '' } else { " next=$nx;" }) $nx
+}
+# the grant cap in deposits: 10 only for the default cap (preview with no grant: 6 tDVPN cap, 5 tDVPN deposits)
+Pv cap-room-one { param($j) $j.what.Contains('room for 1 deposit of 5 tDVPN') -and -not $j.what.Contains('10 deposits') } @{ NODE = $NODE_OK; MAX_PRICE = '500'; ESCROW = '5000000'; ALLOWANCE = '6000000'; FX_MATCH = 'grant search'; FX_OUT = '[]'; FX_MATCH2 = 'channel search'; FX_OUT2 = '[]' } connect
+Pv cap-room-default { param($j) $j.what.Contains('10 deposits at this price') } @{ NODE = $NODE_OK; MAX_PRICE = '500'; ESCROW = '5000000'; ALLOWANCE = ''; FX_MATCH = 'grant search'; FX_OUT = '[]'; FX_MATCH2 = 'channel search'; FX_OUT2 = '[]' } connect
+# fund-device's next and then: the function it calls, with this run's settings (its success path needs a real send)
+$env:ESCROW = '5000000'; $env:ALLOWANCE = '6000000'; $env:PROTOCOL = 'v2ray'
+try {
+  $cmd = '$ScriptFile = ''' + (Join-Path $repo 'direct\fund-device.ps1') + '''; $ScriptArgs = @(); $STEP = ''fund-device''; . ''' + (Join-Path $repo 'direct\lib.ps1') + '''; Get-ConnectNext; Get-ConnectNext ''--yes'''
+  $o = @(& $psExe -NoProfile -ExecutionPolicy Bypass -Command $cmd)
+} finally { Remove-Item Env:\ESCROW, Env:\ALLOWANCE, Env:\PROTOCOL -ErrorAction Ignore }
+$bad = @($o | Where-Object { -not ($_.Contains("`$env:ESCROW='5000000'") -and $_.Contains("`$env:ALLOWANCE='6000000'") -and $_.Contains("`$env:PROTOCOL='v2ray'")) })
+$fd = [System.IO.File]::ReadAllText((Join-Path $repo 'direct\fund-device.ps1'))
+Add-Result fund-device-carry $(if ($o.Count -eq 2 -and -not $bad.Count -and $o[1].EndsWith('connect.ps1 --yes') -and $fd.Contains('Out-Summary fund-device (Get-ConnectNext) ([ordered]@{ then = (Get-ConnectNext ''--yes'')')) { '' } else { " $($o -join ' | ');" }) 'next and then keep the settings'
 [void](Fx fundreq-max-price-bad usage @{ MAX_PRICE = 'abc' } fund-request)
 
 [void](Fx unfunded-sol not-funded $none fund-device @('--sol', '1', '--yes'))

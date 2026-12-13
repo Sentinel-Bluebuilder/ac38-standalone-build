@@ -88,6 +88,19 @@ function Get-Carry([string]$n) {
   if (-not $INSTANCE_SET -or -not $n -or $n -notmatch 'direct\\' -or $n -match 'env:INSTANCE') { return $n }
   return (SetEnv INSTANCE $INSTANCE) + '; ' + $n
 }
+# Get-ConnectNext [--yes]: connect with this run's settings (NODE, PROTOCOL, MAX_PRICE, ESCROW, ALLOWANCE, UNITS, INSTANCE),
+# the ones the balances and the deposit were counted for
+function Get-ConnectNext([string]$a = '') {
+  $n = if ($a) { D connect $a } else { D connect }
+  if ($CARRY_ENV) { $n = "$CARRY_ENV; $n" }
+  return (Get-Carry $n)
+}
+# Get-DepositRoom <cap> <deposit>: how a grant cap reads in deposits (10 for the default cap)
+function Get-DepositRoom([long]$cap, [long]$dep) {
+  if (-not $env:ALLOWANCE) { return '10 deposits at this price' }
+  $n = [long][Math]::Floor($cap / [Math]::Max(1L, $dep))
+  return "room for $n deposit$(if ($n -ne 1) { 's' }) of $(Format-Tdvpn $dep) tDVPN"
+}
 
 # --- output ---
 function Write-Note([string]$m) { [Console]::Error.WriteLine($m) }

@@ -305,7 +305,7 @@ sentinel-dvpn user withdraw-user-balance                             # user bala
 | node charges | what `spent` shows (12 base units for 50 s / 5.5 MB) | no, that is the price |
 | grant allowance | charged per new channel escrow | no; raise it with `grant update-grant` |
 | grant rent (owner) | 1671320 lamports | yes, on `grant close-grant` |
-| user account rent (device) | 1244600 lamports, once | to the device, when the user account closes |
+| user account rent (device) | 1244600 lamports, once | no: these scripts never close the user account |
 | channel rent (device) | 2169160 lamports per channel | yes, to the device on `close-channel` |
 | fees | 5000 lamports per transaction | no |
 

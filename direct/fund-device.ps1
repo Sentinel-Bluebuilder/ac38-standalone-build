@@ -43,6 +43,6 @@ Invoke-Direct {
   $script:PREVIEW_CHECK = $true   # W30: the signed transfer must equal the preview's payee (to, lamports)
   Send-SolTx $okf $owner unclear "System transfer $lamports lamports $owner -> $device" sol @($device, "$lamports")
   $db2 = Get-Lamports $device
-  Out-Summary fund-device (D connect) ([ordered]@{ then = (Get-Carry (D connect '--yes')); signature = $TX_SIG; lamports = $lamports; device = $device; deviceLamports = $db2 })
+  Out-Summary fund-device (Get-ConnectNext) ([ordered]@{ then = (Get-ConnectNext '--yes'); signature = $TX_SIG; lamports = $lamports; device = $device; deviceLamports = $db2 })
   exit 0
 }

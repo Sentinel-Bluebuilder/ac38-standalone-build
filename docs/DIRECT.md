@@ -10,7 +10,8 @@ Other systems (Linux arm64, Intel Mac, Android): the scripts answer `unsupported
 
 ## Quick path
 
-**1. Install.** Nothing is paid. It downloads the release, checks every file's SHA-256 and makes your owner key.
+**1. Install.** Nothing is paid. It downloads the release, checks every file's SHA-256 and makes a new, empty owner key.
+**Already have a funded key file? Use the install line [further down](#already-have-a-funded-key-file) instead.**
 
 Linux or macOS (asks for `sudo`):
 
@@ -44,12 +45,21 @@ sh direct/close-all.sh --to <address> --yes   # after that wait: refund, revoke,
 - **Follow `next`.** Every script ends with one JSON line, and its `next` is the command to run, written for your system.
 - **Funding is free, but a person has to do it** in a browser: devnet tDVPN from <https://faucet.sentinel.co> (one request =
   100 tDVPN) and devnet SOL from <https://faucet.solana.com>. `fund-request` prints the message to send them, with your address.
+- **Only a little tDVPN?** One deposit covers 1 GB by default, often about 50 tDVPN. With less, set a small deposit for every
+  step, and a spending cap to go with it. At 50 tDVPN per GB:
+
+  ```sh
+  ESCROW=5000000 ALLOWANCE=10000000 sh direct/fund-request.sh     # is 5 tDVPN per deposit, 10 in total, enough?
+  ESCROW=5000000 ALLOWANCE=10000000 sh direct/connect.sh          # preview; then the same line with --yes
+  ```
+
 - **`<address>`** for `close-all` is the wallet that gets everything back, usually your funder's. It must already hold
   tDVPN, or `close-all` stops with `no-token-account` (exit 4) before it signs anything.
 
 ## Choose the protocol, the price and the deposit
 
-Set these before the command: `PROTOCOL=v2ray sh direct/connect.sh`, or on Windows `$env:PROTOCOL = 'v2ray'` first.
+Set these before the command: `PROTOCOL=v2ray sh direct/connect.sh`, or on Windows `$env:PROTOCOL = 'v2ray'` first. Give
+`fund-request` the same settings as `connect`: it checks your balance against that deposit.
 
 | Variable | What it does | Default |
 |---|---|---|
@@ -63,7 +73,8 @@ Set these before the command: `PROTOCOL=v2ray sh direct/connect.sh`, or on Windo
 - **V2Ray and Xray change only the traffic you send through them.** They open a local SOCKS proxy instead of a system-wide
   tunnel. `connect` prints its address as `proxy`; try `curl -x socks5h://127.0.0.1:1080 https://api.ipify.org`. The other four
   protocols route the whole machine.
-- **A first try with a small deposit:** at 50 tDVPN per GB, `ESCROW=5000000` locks 5 tDVPN for 100 MB.
+- **A first try with a small deposit:** at 50 tDVPN per GB, `ESCROW=5000000` locks 5 tDVPN for 100 MB. That is one signed block,
+  so the node may keep **all of it**, even after a few KB. Without `ALLOWANCE` the cap is 10 such deposits, 50 tDVPN.
 - **Cost:** the device signs for traffic 100 MB at a time, in advance, and the node may keep all of a signed block. The rest
   of the deposit comes back after a 2 hour wait. Measured examples: "What a short session can cost" in
   [DIRECT-REFERENCE.md](DIRECT-REFERENCE.md).
@@ -77,12 +88,16 @@ It is the standard Solana key file, a JSON array of 64 numbers. The same file wo
 ```sh
 chmod 600 ~/owner.json
 curl -fsSL https://github.com/Sentinel-Bluebuilder/agentic-privacy-solana-devnet/releases/download/direct-v2/get.sh | KEYFILE="$HOME/owner.json" sh
+cd agentic-privacy
 ```
 
 ```powershell
 $env:KEYFILE = "$HOME\owner.json"
 irm https://github.com/Sentinel-Bluebuilder/agentic-privacy-solana-devnet/releases/download/direct-v2/get.ps1 | iex
+cd agentic-privacy
 ```
+
+Then go on with step 2 above.
 
 ## For AI agents: the MCP server
 
@@ -113,7 +128,8 @@ tools from Sentinel's commit and compares their hashes; `sudo BUILD=1 sh direct/
 [DIRECT-REFERENCE.md](DIRECT-REFERENCE.md).
 
 **Needs:** Ubuntu or Debian x64 with systemd (proven on Ubuntu 24.04), an Apple silicon Mac, or Windows x64 with an administrator
-PowerShell. The Linux installer adds missing packages with `apt`.
+PowerShell. The Linux installer adds missing packages with `apt`: WireGuard, OpenVPN, and for AmneziaWG a kernel module, which
+also brings build tools. To leave a protocol out, install with `SKIP_PROTOCOLS="amneziawg"` (put it before `sh`, like `KEYFILE`).
 
 > **Remote box? Read this first.** The service turns its kill switch on by default, which locks out SSH.
 > `install.sh` turns it off, and `connect.sh` keeps a route to your SSH client, but only when you start it from

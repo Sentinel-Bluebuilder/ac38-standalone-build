@@ -65,10 +65,18 @@ Read back with plain JSON-RPC (lamports):
   }
   # the owner alone holds enough tDVPN and SOL for both keys: move the device's share yourself
   $next = $carryEnv + (D fund-request '--wait')
+  $small = ''
+  # less than the planned deposit, but at least the node's first 100 MB block: a smaller first deposit works now,
+  # instead of waiting for money that may never come. Not with --wait, MIN_DVPN or ESCROW: those were chosen
+  $block = [long][Math]::Floor(($plan.price + 9) / 10)
+  if (-not $ARG['wait'] -and -not $env:MIN_DVPN -and -not $env:ESCROW -and $block -gt 0 -and $bal.od -ge $block -and $bal.od -lt $minDvpn -and $bal.ol -ge $minOwnerSol -and $bal.dl -ge $minDeviceSol) {
+    $next = (SetEnv ESCROW "$block") + '; ' + $carryEnv + (D fund-request)
+    $small = "; that is enough for a small first deposit: ESCROW=$block base units ($(Format-Tdvpn $block) tDVPN, the node's first 100 MB block)"
+  }
   if ($bal.od -ge $minDvpn -and $bal.dl -lt $minDeviceSol -and $bal.ol -ge ($minOwnerSol + 20000000 + 5000)) { $next = $carryEnv + (Then (D fund-device '--sol 0.02 --yes') (D fund-request)) }
   Write-Note "error: not funded yet"
   Out-Line ([ordered]@{ ok = $false; step = 'fund-request'; code = 'not-funded'; money = 'none'; moneyNote = 'Nothing was paid.'
-      error = "owner $($bal.od) tDVPN base units + $($bal.ol) lamports (minimum $minDvpn + $minOwnerSol), device $($bal.dl) lamports (wants $minDeviceSol)"
+      error = "owner $($bal.od) tDVPN base units + $($bal.ol) lamports (minimum $minDvpn + $minOwnerSol), device $($bal.dl) lamports (wants $minDeviceSol)$small"
       owner = $owner; device = $device; funded = $false; next = (Get-Carry $next) })
   exit $E_OPERATOR
 }

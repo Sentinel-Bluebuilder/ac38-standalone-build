@@ -114,7 +114,7 @@ Invoke-Direct {
   $escrow = if ($env:ESCROW) { [long]$env:ESCROW } else { $price * $units }
   $allowance = if ($env:ALLOWANCE) { [long]$env:ALLOWANCE } else { 10 * $escrow }   # default grant cap: 10 deposits at this price
   if (-not $LEFT) { $script:LEFT = "$allowance" }
-  Write-Note "grant cap $(Format-Tdvpn $allowance) tDVPN ($(if ($GRANT) { "grant $GRANT has $(Format-Tdvpn ([long]$LEFT)) left" } else { "new grant: 10 deposits of $(Format-Tdvpn $escrow) tDVPN; ALLOWANCE=<base units> sets another" }))"
+  Write-Note "grant cap $(Format-Tdvpn $allowance) tDVPN ($(if ($GRANT) { "grant $GRANT has $(Format-Tdvpn ([long]$LEFT)) left" } else { "new grant: $(Get-DepositRoom $allowance $escrow); ALLOWANCE=<base units> sets another" }))"
   $hostName = ($uri -replace '^https?://', '' -replace '/.*$', '' -replace ':[0-9]+$', '')
   $nodeIp = ''
   if ($hostName -match '^([0-9]{1,3}\.){3}[0-9]{1,3}$') { $nodeIp = $hostName }
@@ -144,7 +144,7 @@ Invoke-Direct {
     Add-FeeTx 1   # wallet approve-delegate, signed by the owner
   }
   if (-not $GRANT) {
-    $what = "open grant cap $allowance + delegate $allowance base units ($(Format-Tdvpn $allowance) tDVPN = 10 deposits at this price, a running total that closes do not give back; ALLOWANCE=<base units> sets another) (owner pays ~0.0017 SOL rent, back on close-grant); "
+    $what = "open grant cap $allowance + delegate $allowance base units ($(Format-Tdvpn $allowance) tDVPN = $(Get-DepositRoom $allowance $escrow), a running total that closes do not give back; ALLOWANCE=<base units> sets another) (owner pays ~0.0017 SOL rent, back on close-grant); "
     Add-Payee rent "new grant account (program $PROGRAM_ID)" 0 $RENT_GRANT yes owner
     Add-FeeTx 2   # grant open-grant + wallet approve-delegate, both signed by the owner
   }
