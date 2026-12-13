@@ -48,6 +48,8 @@ sh direct/close-all.sh --to <address> --yes   # after that wait: refund, revoke,
 ```
 
 - **Check it yourself.** `connect` prints `beforeIp`, `exitIp` and `nodeIp`: it works when `exitIp` is `nodeIp` and not `beforeIp`.
+  `systemWide` says whether all of this computer's traffic uses the node. If traffic does not really go through it, `connect` and
+  `status` answer `tunnel-failed` and never claim success.
   For the same check by hand, run `curl https://api.ipify.org` before and after (V2Ray and Xray on Linux: through the proxy, see below).
 - **The refund wait needs nobody.** `refund --yes` answers with a `next` that starts with a 2 hour sleep. You may stop the
   machine instead and run `refund --yes` after that time: the deposit is on the chain, not on your computer. Keep the owner key.

@@ -54,7 +54,7 @@ amounts). On Windows each script has the same name with `.ps1`:
 | 5 | refused for safety | `checksum-mismatch`, `key-unsafe`, `insecure-key`, `tx-mismatch` (Path B only; Path A uses 5 for its kill-switch codes) |
 | 6 | network or RPC, and no deposit can be open | `rpc-busy`, `rpc-unavailable` with money `none`, `download-failed` |
 
-Each exit class is tested by `sh direct/faults.sh`. The run on Ubuntu 24.04 on 2026-12-13 gave 281 pass, 0 fail
+Each exit class is tested by `sh direct/faults.sh`. The run on Ubuntu 24.04 on 2026-12-13 gave 309 pass, 0 fail
 ([PROOF.md](https://github.com/Sentinel-Bluebuilder/agentic-privacy-solana-devnet/blob/main/docs/PROOF.md)). Example lines for exits 4, 5 and 6 (case, code, exit, money), from an earlier run:
 
 ```text
