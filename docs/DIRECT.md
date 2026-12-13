@@ -232,13 +232,14 @@ turns it on; only do that on a machine you sit at. A later rerun without `KILL_S
 `/var/lib/sentinel-dvpn/c1/config.toml`. After you edit that file, restart the daemon:
 `sudo sentinel-dvpnd service restart --instance c1`.
 
-Even with the kill switch off, the tunnel takes the default route, and the SSH replies leave through it.
-`connect.sh` adds a `/32` route for your SSH client's IP (from `$SSH_CONNECTION`) via the normal gateway.
-The daemon's routing rule (`lookup main suppress_prefixlength 0`) lets that `/32` win.
+With the kill switch off, the tunnel takes the default route for **new outgoing** traffic. On Linux the daemon keeps replies to
+incoming connections outside it, so SSH keeps working. Measured on a Google Cloud VM with WireGuard on 2026-12-13: 15 of 15 new SSH
+sessions got in while connected, also from addresses that changed. As a precaution, `connect.sh` also adds a `/32` route for your
+SSH client's IP (from `$SSH_CONNECTION`) via the normal gateway.
 
-**Your address may change between SSH sessions** (Google Cloud's IAP, a bastion, a mobile network). Only the address of the
-session that started `connect.sh` is kept, so a new session may not get in while the VPN is on. Do connect, test and disconnect
-in one session, or keep the whole range outside the tunnel first. For Google's IAP:
+**Not measured:** SSH with the other protocols while your address changes, with the kill switch on, or on Windows and macOS. There,
+do connect, test and disconnect in one session, or keep the whole range you connect from outside the tunnel first. On Linux, for
+Google Cloud's IAP:
 
 ```sh
 sudo ip route add 35.235.240.0/20 $(ip route show default | head -1 | cut -d' ' -f2-5)   # before connect
